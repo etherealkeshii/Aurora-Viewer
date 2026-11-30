@@ -1021,9 +1021,16 @@ mod xdg_tests {
             Some("x-scheme-handler/secondlife;x-scheme-handler/hop;x-scheme-handler/x-grid-location-info;")
         );
         // bare, or xdg-utils skips the entry
-        assert_eq!(value(&entry, "Desktop Entry", "Exec"), Some("/usr/bin/aurora-viewer-Keshii -url %u"));
         assert_eq!(
-            value(&desktop_entry("/opt/My Viewers/aurora-viewer-Keshii", false), "Desktop Entry", "Exec"),
+            value(&entry, "Desktop Entry", "Exec"),
+            Some("/usr/bin/aurora-viewer-Keshii -url %u")
+        );
+        assert_eq!(
+            value(
+                &desktop_entry("/opt/My Viewers/aurora-viewer-Keshii", false),
+                "Desktop Entry",
+                "Exec"
+            ),
             Some(r#""/opt/My Viewers/aurora-viewer-Keshii" -url %u"#)
         );
     }
