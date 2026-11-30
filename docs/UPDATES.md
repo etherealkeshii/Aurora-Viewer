@@ -101,7 +101,7 @@ The Release workflow publishes together:
   `aurora-update-policy.json.sig`; the policy holds `schema: 1`, `version: X.Y.Z`,
   `minimum_supported_version`, `cache_invalidation_before` and
   `settings_reset_before`: `null` or a stable SemVer version ≤ X.Y.Z;
-  optionally `grace_hours`, 0 to 72 (absent: 12, above);
+  optionally `grace_hours`, 0 to 168 (absent: 12, above);
 - `Aurora-Viewer-vX.Y.Z-windows-x64-symbols.zip` and its `.zip.sha256`: the
   exe's crash symbols ([crash reports](BUG_REPORTING.md#crash-symbols)),
   never downloaded by the viewer, which looks for the package's exact name;
@@ -133,7 +133,7 @@ minimum keeps the current one by default (the higher of `update-policy.json`
 and the last stable tag), can require the release's own version (every
 earlier installation must update) or take an earlier X.Y.Z typed by hand,
 never below the current minimum. A new minimum then asks for its **grace
-period**: 12 hours (the usual choice, written as no `grace_hours`), 24, 72
+period**: 12 hours (the usual choice, written as no `grace_hours`), 24, 72, 168 (7 days)
 or 6 hours, or none (`grace_hours: 0`, login blocked at once, for a release
 that cannot wait). A release, or a beta, that keeps the minimum keeps its
 grace period without asking. A pre-release is never offered its own

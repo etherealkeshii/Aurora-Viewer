@@ -38,7 +38,8 @@ function Get-UpdatePolicy([string]$RepoPath, [string]$Tag, [string]$BaseTag, [st
 
 function Assert-UpdatePolicy($Policy, [string]$Version) {
     if ($Policy.schema -ne 1 -or $Policy.version -cne $Version) { throw 'Policy does not match the tag.' }
-    $core = ($Version -split '-')[0]
+    $releaseVersion = $Version -creplace '-Keshii$', ''
+    $core = ($releaseVersion -split '-')[0]
     foreach ($field in 'minimum_supported_version', 'cache_invalidation_before', 'settings_reset_before') {
         $value = $Policy.$field
         if ($value -and ($value -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$' -or [version]$value -gt [version]$core)) {
@@ -46,13 +47,13 @@ function Assert-UpdatePolicy($Policy, [string]$Version) {
         }
     }
     # hours a version below the minimum may still log in (aurora-updater
-    # feed.rs): absent is the viewer's 12 h, 0 blocks at once, 72 at most
+    # feed.rs): absent is the viewer's 12 h, 0 blocks at once, 168 at most
     $grace = $Policy.grace_hours
-    if ($null -ne $grace -and ("$grace" -notmatch '^\d+$' -or [int]"$grace" -gt 72)) { throw "Invalid grace period: $grace." }
+    if ($null -ne $grace -and ("$grace" -notmatch '^\d+$' -or [int]"$grace" -gt 168)) { throw "Invalid grace period: $grace." }
     # 0.9.2-beta.1 comes before 0.9.2: the updater refuses a floor above the
     # version it offers (aurora-updater feed.rs, "invalid update floor")
     $minimum = $Policy.minimum_supported_version
-    if ($minimum -and $Version -ne $core -and [version]$minimum -eq [version]$core) {
+    if ($minimum -and $releaseVersion -ne $core -and [version]$minimum -eq [version]$core) {
         throw "Invalid minimum for the pre-release ${Version}: $minimum."
     }
 }
@@ -61,11 +62,12 @@ function Assert-UpdatePolicy($Policy, [string]$Version) {
 # thresholds only go up), never above the release, and below a pre-release's
 # own number. Returns the reason it is refused, or $null.
 function Get-ReleaseFloorError([string]$Value, [string]$Floor, [string]$Version) {
-    $core = ($Version -split '-')[0]
+    $releaseVersion = $Version -creplace '-Keshii$', ''
+    $core = ($releaseVersion -split '-')[0]
     if ($Value -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') { return "'$Value' is not an X.Y.Z version." }
     if ($Floor -and [version]$Value -lt [version]$Floor) { return "The minimum cannot go below the current one ($Floor)." }
     if ([version]$Value -gt [version]$core) { return "The minimum cannot be above the release ($core)." }
-    if ($Version -ne $core -and [version]$Value -eq [version]$core) { return "A pre-release cannot require its own number ($core): its users would be refused it." }
+    if ($releaseVersion -ne $core -and [version]$Value -eq [version]$core) { return "A pre-release cannot require its own number ($core): its users would be refused it." }
     $null
 }
 
@@ -77,8 +79,9 @@ function Get-GraceText($Hours) {
 }
 
 function Read-ReleaseMaintenance($Policy) {
-    $core = ($Policy.version -split '-')[0]
-    $pre = $Policy.version -ne $core
+    $releaseVersion = $Policy.version -creplace '-Keshii$', ''
+    $core = ($releaseVersion -split '-')[0]
+    $pre = $releaseVersion -ne $core
     $floor = $Policy.minimum_supported_version
     # as the nightly does (tools/nightly.ps1, Get-PolicyLine): a floor the
     # pre-release does not reach is left out rather than refused
@@ -110,9 +113,10 @@ function Read-ReleaseMaintenance($Policy) {
         $graceStep = Show-Menu 'Step 2/4 · Grace period' @(
             @{ Key = '1'; Label = '12 hours'; Hint = 'usual choice: a show or a set under way ends before the update is needed'; Hours = $null }
             @{ Key = '2'; Label = '24 hours'; Hint = 'a whole day of events'; Hours = 24 }
-            @{ Key = '3'; Label = '72 hours'; Hint = 'the longest: a weekend'; Hours = 72 }
+            @{ Key = '3'; Label = '72 hours'; Hint = 'a weekend'; Hours = 72 }
             @{ Key = '4'; Label = '6 hours'; Hint = 'a short evening'; Hours = 6 }
             @{ Key = '5'; Label = 'None: block at once'; Hint = 'urgent: login blocked right away below the minimum'; Hours = 0 }
+            @{ Key = '6'; Label = '7 days'; Hint = 'a full week to update'; Hours = 168 }
         ) {
             Show-Logo 'New release'
             Write-Color "  Chosen version: v$($Policy.version)" teal

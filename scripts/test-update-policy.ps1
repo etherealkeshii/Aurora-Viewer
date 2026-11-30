@@ -89,7 +89,16 @@ try {
     function Show-Menu($Title, $Items) { if ($Title -like '*Minimum version') { $Items | Where-Object { $_.Minimum -eq '0.7.1' } } else { $Items[0] } }
     $raised = Read-ReleaseMaintenance $keptUrgent
     Assert-PolicyTest ($raised.minimum_supported_version -eq '0.7.1' -and -not $raised.Contains('grace_hours')) 'A new minimum must not keep the previous grace period.'
-    foreach ($bad in 100, -1, 'soon') {
+    function Show-Menu($Title, $Items) {
+        if ($Title -like '*Minimum version') { $Items | Where-Object { $_.Minimum -eq '0.7.1' } }
+        elseif ($Title -like '*Grace period') { $Items | Where-Object { $_.Hours -eq 168 } }
+        else { $Items[0] }
+    }
+    $weekly = Read-ReleaseMaintenance (Get-UpdatePolicy $taskRoot v0.7.1-Keshii v0.7.0)
+    Assert-PolicyTest ($weekly.version -eq '0.7.1-Keshii' -and $weekly.minimum_supported_version -eq '0.7.1' -and $weekly.grace_hours -eq 168) 'A branded stable release must support seven days of grace.'
+    Assert-UpdatePolicy $weekly '0.7.1-Keshii'
+    Assert-PolicyTest ($null -ne (Get-ReleaseFloorError '0.7.1' $null '0.7.1-beta.1-Keshii')) 'A branded beta must not require its own stable version.'
+    foreach ($bad in 169, -1, 'soon') {
         $rejected = $false
         try { Assert-UpdatePolicy ([ordered]@{ schema = 1; version = '0.5.0'; grace_hours = $bad }) '0.5.0' } catch { $rejected = $true }
         Assert-PolicyTest $rejected "The grace period '$bad' must be rejected."

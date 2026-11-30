@@ -1003,10 +1003,11 @@ fn the_policy_sets_the_grace_period_below_a_new_minimum() {
     // a release that cannot wait blocks at once
     assert_eq!(check(",\"grace_hours\":0").expect("check"), Some((true, hours(0))));
     assert_eq!(check(",\"grace_hours\":24").expect("check"), Some((true, hours(24))));
+    assert_eq!(check(",\"grace_hours\":168").expect("check"), Some((true, hours(168))));
     // a policy written before grace periods existed gets the default one
     assert_eq!(check("").expect("check"), Some((true, aurora_updater::feed::DEFAULT_GRACE)));
-    // more than three days is refused, like any invalid policy
-    assert!(check(",\"grace_hours\":100").is_err());
+    // more than seven days is refused, like any invalid policy
+    assert!(check(",\"grace_hours\":169").is_err());
 }
 
 #[test]
