@@ -28,10 +28,10 @@ if ($ConsoleFixture) {
             Get-Content -LiteralPath $env:AURORA_TEST_SCREEN -Encoding UTF8
         }
         function Test-CursorShown {
-            if ($IsLinux) { (Get-PtyDump | Select-Object -First 1) -eq 'cursor=1' } else { [Console]::CursorVisible }
+            if ($IsLinux -or $IsMacOS) { (Get-PtyDump | Select-Object -First 1) -eq 'cursor=1' } else { [Console]::CursorVisible }
         }
         function Set-TestSize([int]$Width, [int]$Height) {
-            if ($IsLinux) {
+            if ($IsLinux -or $IsMacOS) {
                 Clear-Host
                 stty rows $Height cols $Width
                 Start-Sleep -Milliseconds 300
@@ -45,7 +45,7 @@ if ($ConsoleFixture) {
             Clear-Host
         }
         function Get-TestScreen {
-            if ($IsLinux) { return Get-PtyDump | Select-Object -Skip 1 }
+            if ($IsLinux -or $IsMacOS) { return Get-PtyDump | Select-Object -Skip 1 }
             $cells = $raw.GetBufferContents([Management.Automation.Host.Rectangle]::new(0, 0, $raw.WindowSize.Width - 1, $raw.WindowSize.Height - 1))
             for ($y = 0; $y -lt $cells.GetLength(0); $y++) {
                 $line = [Text.StringBuilder]::new()
@@ -97,13 +97,13 @@ if ($ConsoleFixture) {
         # shows what the earlier ones chose.
         $minimumChoice = 'required below 0.5.0 (they can still log in for 24 h'
         $steps = @(
-            @{ Key = 'DownArrow'; Shows = @('2/4', 'Minimum version') }
-            @{ Key = 'Enter'; Shows = @('2/4', 'Minimum version') }
-            @{ Key = 'DownArrow'; Shows = @('2/4', 'Grace period', 'Minimum: 0.5.0.') }
-            @{ Key = 'Enter'; Shows = @('2/4', 'Grace period', 'Minimum: 0.5.0.') }
-            @{ Key = 'DownArrow'; Shows = @('3/4', $minimumChoice) }
-            @{ Key = 'Enter'; Shows = @('3/4', $minimumChoice) }
-            @{ Key = 'Enter'; Shows = @('4/4', $minimumChoice, 'cleared for versions before 0.5.0.') }
+            @{ Key = 'DownArrow'; Shows = @('2/5', 'Minimum version') }
+            @{ Key = 'Enter'; Shows = @('2/5', 'Minimum version') }
+            @{ Key = 'DownArrow'; Shows = @('2/5', 'Grace period', 'Minimum: 0.5.0.') }
+            @{ Key = 'Enter'; Shows = @('2/5', 'Grace period', 'Minimum: 0.5.0.') }
+            @{ Key = 'DownArrow'; Shows = @('3/5', $minimumChoice) }
+            @{ Key = 'Enter'; Shows = @('3/5', $minimumChoice) }
+            @{ Key = 'Enter'; Shows = @('4/5', $minimumChoice, 'cleared for versions before 0.5.0.') }
         )
         $KeySource = {
             $screen = @(Get-TestScreen) -join "`n"
@@ -125,9 +125,38 @@ if ($ConsoleFixture) {
         function Get-ReleaseContext {
             @{ Last = @{ Tag = 'v0.5.0'; V = @{ Major = 0; Minor = 5; Patch = 0 } }; Prs = @(@{ number = 1; title = 'Fixture'; labels = @(@{ name = 'feature' }) }) }
         }
-        function Get-UpdatePolicy { [ordered]@{ schema = 1; version = '0.6.0'; minimum_supported_version = $null; cache_invalidation_before = $null; settings_reset_before = $null } }
+        function Test-ReleaseRights { return $true }
+        function Get-NextKeshiiBetaTag { 'v0.7.0-beta.20261130.1-Keshii' }
+        function Get-UpdatePolicy($RepoPath, $Tag, $BaseTag, $Ref) {
+            Assert-ToolsTest ($Tag -eq 'v0.6.0-Keshii') 'The stable Keshii release must be offered first.'
+            [ordered]@{ schema = 1; version = $Tag.TrimStart('v'); minimum_supported_version = $null; cache_invalidation_before = $null; settings_reset_before = $null }
+        }
+        function Read-KeshiiReleaseNotes($Tag, $Commit, $Context) {
+            Assert-ToolsTest ($Tag -eq 'v0.6.0-Keshii') 'Release notes must receive the selected stable tag.'
+            'Synthetic release notes.'
+        }
         $script:gitCalls = @()
-        function git { $script:gitCalls += ($args -join ' '); $global:LASTEXITCODE = 0 }
+        function git {
+            $command = $args -join ' '
+            $script:gitCalls += $command
+            $global:LASTEXITCODE = 0
+            switch -Regex ($command) {
+                'remote get-url --push fork$' {
+                    'https://github.com/etherealkeshii/Aurora-Viewer.git'
+                }
+                'rev-parse --verify refs/remotes/fork/keshii/distribution$' {
+                    '0123456789012345678901234567890123456789'
+                }
+                'tag --list$' {
+                    'v0.5.0-Keshii'
+                    'v0.6.0'
+                }
+                'tag --merged .* --list v\*$' {
+                    'v0.5.0'
+                    'v0.6.0'
+                }
+            }
+        }
         $Paths = @{ Repo = 'fixture only' }
         $DryRun = $true
         $script:keyIndex = 0
@@ -136,17 +165,17 @@ if ($ConsoleFixture) {
         # way back from the dry run's report.
         $KeySource = {
             $screen = @(Get-TestScreen) -join "`n"
-            $stage = switch ($script:keyIndex) { 0 { '1/4' }; 1 { '2/4' }; 2 { '3/4' }; 3 { '4/4' }; default { 'Confirmation' } }
+            $stage = switch ($script:keyIndex) { 0 { '1/5' }; 1 { '2/5' }; 2 { '3/5' }; 3 { '4/5' }; default { 'Confirmation' } }
             Assert-ToolsTest ($screen.Contains($stage)) 'Release options and confirmation must have separate screens.'
-            Assert-ToolsTest ($screen.Contains('v0.6.0')) 'The chosen version must reach the confirmation.'
+            Assert-ToolsTest ($screen.Contains('v0.6.0-Keshii')) 'The chosen version must reach the confirmation.'
             if ($script:keyIndex -eq 5) { Assert-ToolsTest ($screen.Contains('[dry run]')) 'The dry run must report the tag instead of creating it.' }
             $script:keyIndex++
             [pscustomobject]@{ Key = 'Enter'; KeyChar = [char]0 }
         }
         New-AuroraRelease @{ Slug = 'fixture only' }
         Assert-ToolsTest ($script:keyIndex -eq 6) 'The dry run must reach confirmation and return without publishing.'
-        $tagRead = @($script:gitCalls | Where-Object { $_ -match 'tag --list v0\.6\.0' })
-        $tagWrites = @($script:gitCalls | Where-Object { $_ -match 'tag -a|push' })
+        $tagRead = @($script:gitCalls | Where-Object { $_ -match 'tag --list v0\.6\.0-Keshii$' })
+        $tagWrites = @($script:gitCalls | Where-Object { $_ -match '(?:^|\s)(?:tag\s+-a|push)(?:\s|$)' })
         Assert-ToolsTest ($tagRead.Count -eq 1 -and -not $tagWrites.Count) 'The dry run must look the tag up, and neither create nor push it.'
         # The footer may receive more status text than a narrow window fits.
         Set-TestSize 30 6
@@ -175,11 +204,13 @@ New-Item -ItemType Directory -Path $fixture -Force | Out-Null
 try {
     $output = Join-Path $fixture 'console.txt'
     $engine = (Get-Process -Id $PID).Path
-    if ($IsLinux) {
+    if ($IsLinux -or $IsMacOS) {
         python3 (Join-Path $PSScriptRoot 'test-tools-console.py') (Join-Path $fixture 'screen.txt') $engine '-NoProfile' '-File' $PSCommandPath '-ConsoleFixture' '-OutputFile' $output
         Assert-ToolsTest ($LASTEXITCODE -eq 0) "Console failure: $(Get-Content -Raw -LiteralPath $output -ErrorAction SilentlyContinue)"
     } else {
-        $process = Start-Process -FilePath $engine -WindowStyle Hidden -ArgumentList @(
+        $windowOptions = @{}
+        if ($env:OS -eq 'Windows_NT') { $windowOptions.WindowStyle = 'Hidden' }
+        $process = Start-Process -FilePath $engine @windowOptions -ArgumentList @(
             '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-ConsoleFixture', '-OutputFile', "`"$output`"") -PassThru
         if (-not $process.WaitForExit(60000)) { $process.Kill(); throw "Console test timed out: $(Get-Content -Raw -LiteralPath $output)" }
         Assert-ToolsTest ($process.ExitCode -eq 0) "Console failure: $(Get-Content -Raw -LiteralPath $output)"

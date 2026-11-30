@@ -220,10 +220,19 @@ function New-AuroraRelease($Repo) {
 
     $suggested = Get-NextKeshiiBetaTag $tags ([datetime]::UtcNow)
 
-    $items = @(
-        @{ Key = '1'; Label = $suggested; Hint = 'next Aurora beta version with Keshii suffix'; Tag = $suggested }
-        @{ Key = 'n'; Label = 'Other number…'; Hint = 'enter the Aurora version number'; Tag = $null }
-    )
+    $stable = git -C $Paths.Repo tag --merged $commit --list 'v*' |
+        Where-Object { $_ -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' } |
+        Sort-Object { [version]($_.Substring(1)) } -Descending |
+        Select-Object -First 1
+
+    if ($LASTEXITCODE -ne 0) { throw 'Could not identify the upstream stable release.' }
+
+    $items = @()
+    if ($stable -and $tags -cnotcontains "$stable-Keshii") {
+        $items += @{ Key = '1'; Label = "$stable-Keshii"; Hint = 'official upstream stable release with Keshii suffix'; Tag = "$stable-Keshii" }
+    }
+    $items += @{ Key = [string]($items.Count + 1); Label = $suggested; Hint = 'next Aurora beta version with Keshii suffix'; Tag = $suggested }
+    $items += @{ Key = 'n'; Label = 'Other number…'; Hint = 'enter the Aurora version number'; Tag = $null }
     $pick = Show-Menu 'Step 1/5 · Which number?' $items {
         Show-Logo 'New release'
         Write-Color "  Last release: $(if ($ctx.Last) { $ctx.Last.Tag } else { 'none' })" muted
