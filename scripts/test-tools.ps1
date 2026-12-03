@@ -123,16 +123,18 @@ if ($ConsoleFixture) {
         . "$PSScriptRoot/tools/releases.ps1"
         function Invoke-GhJson { @{ status = 'completed'; conclusion = 'success' } }
         function Get-ReleaseContext {
-            @{ Last = @{ Tag = 'v0.5.0'; V = @{ Major = 0; Minor = 5; Patch = 0 } }; Prs = @(@{ number = 1; title = 'Fixture'; labels = @(@{ name = 'feature' }) }) }
+            @{ Last = @{ Tag = 'v0.5.0-Keshii' }; PolicyBaseTag = 'v0.5.1-beta.1-Keshii'; Prs = @(@{ number = 1; title = 'Fixture'; labels = @(@{ name = 'feature' }) }) }
         }
         function Test-ReleaseRights { return $true }
         function Get-NextKeshiiBetaTag { 'v0.7.0-beta.20261130.1-Keshii' }
         function Get-UpdatePolicy($RepoPath, $Tag, $BaseTag, $Ref) {
             Assert-ToolsTest ($Tag -eq 'v0.6.0-Keshii') 'The stable Keshii release must be offered first.'
+            Assert-ToolsTest ($BaseTag -eq 'v0.5.1-beta.1-Keshii') 'Policy inheritance must not use the changelog baseline.'
             [ordered]@{ schema = 1; version = $Tag.TrimStart('v'); minimum_supported_version = $null; cache_invalidation_before = $null; settings_reset_before = $null }
         }
-        function Read-KeshiiReleaseNotes($Tag, $Commit, $Context) {
+        function Read-KeshiiReleaseNotes($Tag, $Commit, $Context, $Policy) {
             Assert-ToolsTest ($Tag -eq 'v0.6.0-Keshii') 'Release notes must receive the selected stable tag.'
+            Assert-ToolsTest ($Policy.version -eq '0.6.0-Keshii') 'Release notes must receive the selected maintenance policy.'
             'Synthetic release notes.'
         }
         $script:gitCalls = @()

@@ -33,22 +33,234 @@ function ConvertTo-Version([string]$Tag) {
     }
 }
 
-# The last stable version (no suffix), its date, and the PRs merged since.
-function Get-ReleaseContext($Repo) {
-    git -C $Paths.Repo fetch fork --tags --quiet 2>$null
-    if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the distribution repository.' }
-    $last = git -C $Paths.Repo tag --list 'v*' | ForEach-Object { $v = ConvertTo-Version $_; if ($v -and $_ -cmatch '-Keshii$') { [pscustomobject]@{ Tag = $_; V = $v } } } |
-        Sort-Object { $_.V.Major }, { $_.V.Minor }, { $_.V.Patch }, { $_.Tag } | Select-Object -Last 1
-    $since = if ($last) { (git -C $Paths.Repo log -1 --format=%cI $last.Tag).Trim() }
-    $filter = if ($since) { @('--search', "merged:>$since") } else { @() }
-    $prs = @(Invoke-GhJson (@('pr', 'list', '-R', $Repo.Slug, '--state', 'merged', '--limit', '200', '--json', 'number,title,labels') + $filter))
-    [pscustomobject]@{ Last = $last; Since = $since; Prs = $prs }
+function Invoke-KeshiiGit([string[]]$Arguments) {
+    $result = @(git -C $Paths.Repo @Arguments)
+    if ($LASTEXITCODE -ne 0) { throw "Git failed: $($Arguments -join ' ')" }
+    $result
 }
 
-function Get-PrType($Pr) {
-    $names = @($Pr.labels | ForEach-Object name)
-    foreach ($t in 'breaking', 'feature', 'fix', 'performance', 'maintenance', 'docs') { if ($names -contains $t) { return $t } }
-    'other'
+function Invoke-KeshiiGh([string[]]$Arguments) {
+    $result = @(gh @Arguments)
+    if ($LASTEXITCODE -ne 0) { throw "GitHub query failed: $($Arguments -join ' ')" }
+    $result
+}
+
+function Test-KeshiiAncestor([string]$Ancestor, [string]$Commit) {
+    git -C $Paths.Repo merge-base --is-ancestor $Ancestor $Commit
+    if ($LASTEXITCODE -gt 1) { throw "Could not check ancestry of $Ancestor." }
+    $LASTEXITCODE -eq 0
+}
+
+function Get-KeshiiPublishedBase($Releases, [string]$Commit, [string]$ExcludeTag, $Before) {
+    $candidates = @($Releases | Where-Object {
+        -not $_.isDraft -and $_.publishedAt -and $_.tagName -cne $ExcludeTag -and
+        $_.tagName -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?-Keshii$' -and
+        (-not $Before -or [datetimeoffset]$_.publishedAt -lt [datetimeoffset]$Before)
+    } | Sort-Object { [datetimeoffset]$_.publishedAt } -Descending)
+    foreach ($release in $candidates) {
+        $base = Invoke-KeshiiGit @('rev-parse', '--verify', "$($release.tagName)^{commit}")
+        if (Test-KeshiiAncestor $base $Commit) {
+            return [pscustomobject]@{ Tag = $release.tagName; Commit = $base; PublishedAt = $release.publishedAt }
+        }
+    }
+}
+
+function Get-KeshiiPolicyBase {
+    # Preserve the existing policy inheritance independently of the changelog.
+    $last = Invoke-KeshiiGit @('tag', '--list', 'v*') | ForEach-Object {
+        $v = ConvertTo-Version $_
+        if ($v -and $_ -cmatch '-Keshii$') { [pscustomobject]@{ Tag = $_; V = $v } }
+    } | Sort-Object { $_.V.Major }, { $_.V.Minor }, { $_.V.Patch }, { $_.Tag } | Select-Object -Last 1
+    if ($last) { $last.Tag }
+}
+
+function Get-KeshiiCommitRows([string]$Range) {
+    foreach ($line in @(Invoke-KeshiiGit @('log', '--no-merges', '--format=%H%x09%s', $Range))) {
+        $parts = $line -split "`t", 2
+        if ($parts.Count -ne 2 -or $parts[0] -notmatch '^[0-9a-f]{40}$') { throw 'Malformed Git history.' }
+        [pscustomobject]@{ Sha = $parts[0]; Subject = $parts[1] }
+    }
+}
+
+function ConvertTo-KeshiiNoteText([string]$Subject) {
+    $text = $Subject -replace '^(?:feat|fix|perf|docs|test|ci|chore|refactor|style|build|revert)(?:\([^)]*\))?!?:\s*', '' -replace '\s+\((?:Aurora-Viewer)?#\d+\)$', ''
+    $text = ($text -replace '\s+', ' ').Trim()
+    if (-not $text) { throw 'Empty release-note title.' }
+    $text = $text.Substring(0, 1).ToUpperInvariant() + $text.Substring(1)
+    $text.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;').Replace('[', '\[').Replace(']', '\]').Replace('@', '&#64;').Replace('`', '\`')
+}
+
+function Test-KeshiiUserFacing([string]$Subject) {
+    $Subject -notmatch '^(?:docs|test|ci|chore|refactor|style)(?:\([^)]*\))?!?:' -and
+    $Subject -notmatch '^(?:docs|fix|feat|chore|test|ci|refactor)\(tooling\):'
+}
+
+function Get-KeshiiPrLine($Pr) {
+    $descriptions = @{
+        4461 = 'Automatic closure of the notification panel when the final notification is dismissed'
+        4488 = 'Option to hide the editing beam'
+        4556 = 'Silent dropdown and context menu navigation'
+        4651 = 'Configurable avatar rotation thresholds'
+        4694 = 'Correct macOS Option key labelling with the ⌥ symbol'
+        4823 = 'Clickable People location pins'
+        4835 = 'Consistent American English spelling in the canonical English catalogue'
+        4962 = 'Independently selectable American, British and Australian English, with automatic system locale detection'
+        5026 = 'Batch outfit photography remains accessible after completion'
+        5084 = 'Three-quarter outfit portraits: a fourth framing option for individual and batch capture'
+        5110 = 'Session controls in the root menu and optional quit confirmation'
+        5202 = 'Conversation text no longer overflows into the sidebar'
+        5204 = 'Colour emoji are preserved when copying profile text'
+        5213 = 'Restored relevance ranking for Places search results'
+        5268 = 'Bounded object contents transfers with confirmation of item arrivals'
+        5367 = 'Folder creation in the Legacy Places Landmarks tab'
+        5372 = 'Legacy Places inventory management: cut, copy, paste, rename and delete'
+        5379 = 'Spelling suggestions and standard text-editing actions in the standalone Local Chat bar'
+        5446 = 'Colour emoji in scripted dialog messages and buttons'
+        5557 = 'User-activated windows appear in front immediately, without a visible stacking correction'
+    }
+    $number = [int]$Pr.number
+    $text = if ($descriptions.ContainsKey($number)) { $descriptions[$number] } else { ConvertTo-KeshiiNoteText $Pr.title }
+    "- $text ([#$number](https://github.com/Aurora-Viewer/Aurora-Viewer/pull/$number))."
+}
+
+function Get-KeshiiPatchId([string]$Sha) {
+    git -C $Paths.Repo cat-file -e "${Sha}^{commit}" 2>$null
+    if ($LASTEXITCODE -ne 0) { return }
+    $diff = @(Invoke-KeshiiGit @('show', '--format=', '--no-color', '--no-ext-diff', '--no-textconv', '--binary', $Sha))
+    $OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $id = @($diff | git -C $Paths.Repo patch-id --stable)
+    if ($LASTEXITCODE -ne 0) { throw 'Could not compare patch identities.' }
+    if ($id.Count -eq 1) { ($id[0] -split '\s+')[0] }
+}
+
+function Get-KeshiiIncludedPrs($OwnPrs, $ForkRows) {
+    # Copies already shipped before cherry-pick -x was used, including the
+    # manually resolved Legacy Places inventory change. Match by identity,
+    # never by a similar title or by the current state of a PR alone.
+    $historicalCopies = @{
+        '657e4a55a' = 4823; '736925364' = 5084; 'eb08c6bd2' = 5110
+        'abd250fb8' = 5268; 'bf4d8a074' = 5367; '598847548' = 5372
+        '0e2fd1fbe' = 5379; '0e3a12bf6' = 5446; '4adaccdd7' = 5557
+    }
+    $bySource = @{}
+    $byPatch = @{}
+    foreach ($pr in $OwnPrs) {
+        foreach ($c in @($pr.commits)) {
+            if (-not $c.oid) { continue }
+            $bySource[$c.oid] = $pr
+        }
+    }
+    $result = @{}
+    $unmatched = @()
+    foreach ($row in $ForkRows) {
+        $number = $null
+        foreach ($prefix in $historicalCopies.Keys) {
+            if ($row.Sha.StartsWith($prefix, [StringComparison]::Ordinal)) { $number = $historicalCopies[$prefix]; break }
+        }
+        $pr = $null
+        if ($number) {
+            $pr = $OwnPrs | Where-Object { $_.number -eq $number } | Select-Object -First 1
+            if (-not $pr) { throw "Missing metadata for included PR #$number." }
+        } elseif ($bySource.ContainsKey($row.Sha)) {
+            $pr = $bySource[$row.Sha]
+        } else {
+            $body = (Invoke-KeshiiGit @('show', '-s', '--format=%b', $row.Sha)) -join "`n"
+            if ($body -match '\(cherry picked from commit ([0-9a-f]{40})\)' -and $bySource.ContainsKey($Matches[1])) {
+                $pr = $bySource[$Matches[1]]
+            }
+        }
+        if ($pr) { $result[$row.Sha] = $pr } else { $unmatched += $row }
+    }
+    # Also recognise unchanged cherry-picks without a provenance trailer.
+    # An amended/conflict-resolved copy should use cherry-pick -x.
+    if ($unmatched.Count) {
+        foreach ($oid in $bySource.Keys) {
+            $pr = $bySource[$oid]
+            $id = Get-KeshiiPatchId $oid
+            if ($id) {
+                if ($byPatch.ContainsKey($id) -and $byPatch[$id].number -ne $pr.number) { $byPatch[$id] = $null }
+                elseif (-not $byPatch.ContainsKey($id)) { $byPatch[$id] = $pr }
+            }
+        }
+        foreach ($row in $unmatched) {
+            $id = Get-KeshiiPatchId $row.Sha
+            if ($id -and $byPatch.ContainsKey($id) -and $byPatch[$id]) { $result[$row.Sha] = $byPatch[$id] }
+        }
+    }
+    return $result
+}
+
+function Get-ReleaseContext($Repo, [string]$Commit, [string]$ExcludeTag, $Before) {
+    if ($Repo.Slug -cne 'etherealkeshii/Aurora-Viewer') { throw 'Unsafe release-notes repository.' }
+    $null = Invoke-KeshiiGit @('fetch', 'fork', '--tags', '--quiet')
+    $null = Invoke-KeshiiGit @('fetch', 'origin', '--tags', '--quiet')
+    # The REST pagination includes every published release, not unpublished tags.
+    $releaseRows = @(Invoke-KeshiiGh @('api', '--paginate', "repos/$($Repo.Slug)/releases?per_page=100", '--jq', '.[] | select(.draft == false) | [.tag_name, .published_at] | @tsv'))
+    $releases = @(foreach ($line in $releaseRows) {
+        $parts = $line -split "`t", 2
+        if ($parts.Count -ne 2) { throw 'Malformed release history.' }
+        [pscustomobject]@{ tagName = $parts[0]; publishedAt = $parts[1]; isDraft = $false }
+    })
+    $last = Get-KeshiiPublishedBase $releases $Commit $ExcludeTag $Before
+    $upstream = Invoke-KeshiiGit @('merge-base', $Commit, 'refs/remotes/origin/main')
+    $oldUpstream = if ($last) { Invoke-KeshiiGit @('merge-base', $last.Commit, 'refs/remotes/origin/main') }
+    if ($oldUpstream -and -not (Test-KeshiiAncestor $oldUpstream $upstream)) { throw 'The included upstream history is not a forward update.' }
+    $ownJson = (Invoke-KeshiiGh @('pr', 'list', '-R', 'Aurora-Viewer/Aurora-Viewer', '--author', 'etherealkeshii', '--state', 'all', '--limit', '1000', '--json', 'number,title,state,mergeCommit,commits')) -join "`n"
+    if (-not $ownJson.Trim().StartsWith('[')) { throw 'Malformed PR history.' }
+    $ownItems = $ownJson | ConvertFrom-Json
+    $ownPrs = @($ownItems | Where-Object { $_ })
+    if ($ownPrs.Count -ge 1000) { throw 'PR history exceeded the query limit; release notes need a paginated query.' }
+    $integrated = @($ownPrs | Where-Object { $_.state -eq 'MERGED' -and $_.mergeCommit.oid -and (Test-KeshiiAncestor $_.mergeCommit.oid $upstream) } | Sort-Object number)
+    $integratedNumbers = @($integrated | ForEach-Object number)
+    $forkRows = @(Get-KeshiiCommitRows "$upstream..$Commit")
+    $mapped = Get-KeshiiIncludedPrs $ownPrs $forkRows
+    $included = @($mapped.Values | Where-Object { $_.number -notin $integratedNumbers } | Sort-Object number -Unique)
+    $new = @()
+    $newNumbers = @()
+    foreach ($row in $forkRows) {
+        if ($last -and (Test-KeshiiAncestor $row.Sha $last.Commit)) { continue }
+        if ($mapped.ContainsKey($row.Sha)) {
+            $pr = $mapped[$row.Sha]
+            if ($pr.number -notin $integratedNumbers -and $pr.number -notin $newNumbers) {
+                $new += Get-KeshiiPrLine $pr
+                $newNumbers += $pr.number
+            }
+        } elseif (Test-KeshiiUserFacing $row.Subject) {
+            $new += "- $(ConvertTo-KeshiiNoteText $row.Subject)."
+        }
+    }
+    $latest = @()
+    $prs = @()
+    $seenPrs = @{}
+    if ($oldUpstream -and $oldUpstream -ne $upstream) {
+        foreach ($row in @(Get-KeshiiCommitRows "$oldUpstream..$upstream")) {
+            if (-not (Test-KeshiiUserFacing $row.Subject)) { continue }
+            $text = ConvertTo-KeshiiNoteText $row.Subject
+            if ($row.Subject -match '\((?:Aurora-Viewer)?#(\d+)\)$') {
+                $number = [int]$Matches[1]
+                if ($number -in $integratedNumbers -or $seenPrs.ContainsKey($number)) { continue }
+                $json = (Invoke-KeshiiGh @('pr', 'view', [string]$number, '-R', 'Aurora-Viewer/Aurora-Viewer', '--json', 'number,title,author,mergeCommit,state')) -join "`n"
+                $pr = $json | ConvertFrom-Json
+                if ($pr.state -eq 'MERGED' -and $pr.mergeCommit.oid -eq $row.Sha) {
+                    $credit = if ($pr.author.login -match '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$' -and -not $pr.author.is_bot) { " by @$($pr.author.login)" } else { '' }
+                    $latest += "- $text ([#$number](https://github.com/Aurora-Viewer/Aurora-Viewer/pull/$number))$credit."
+                    $prs += $pr
+                    $seenPrs[$number] = $true
+                    continue
+                }
+            }
+            $latest += "- $text."
+        }
+    }
+    [pscustomobject]@{
+        Last = $last
+        PolicyBaseTag = Get-KeshiiPolicyBase
+        Prs = @($prs)
+        New = @($new)
+        Included = @($included | ForEach-Object { Get-KeshiiPrLine $_ })
+        Integrated = @($integrated | ForEach-Object { Get-KeshiiPrLine $_ })
+        Upstream = @($latest)
+    }
 }
 
 function Show-ReleaseList($Releases) {
@@ -98,67 +310,128 @@ function Invoke-Releases {
     }
 }
 
-function Read-KeshiiReleaseNotes($Tag, $Commit, $Context) {
-    $version = $Tag.TrimStart('v')
-    $date = Get-Date -Format 'd MMMM yyyy'
-    $changes = @()
+function Join-KeshiiNoteSection($Lines, [string]$Empty) {
+    if (@($Lines).Count -and $Lines) { $Lines -join "`n" } else { $Empty }
+}
 
-    if ($Context.Last) {
-        $range = "$($Context.Last.Tag)..$Commit"
-        $changes = @(git -C $Paths.Repo log --no-merges --format='- %s (%h)' $range)
-        if ($LASTEXITCODE -ne 0) {
-            throw 'Could not retrieve release changes.'
+function Get-KeshiiPolicyNotes($Policy) {
+    if (-not $Policy) { throw 'Release policy is required to prepare accurate release notes.' }
+    $minimum = $Policy.minimum_supported_version
+    $update = if ($minimum) {
+        $hours = if ($null -eq $Policy.grace_hours) { 12 } else { [int]$Policy.grace_hours }
+        if ($hours -eq 0) { "Versions below $minimum must update before signing in." }
+        else {
+            $period = if ($hours -eq 168) { 'seven days (168 hours)' } else { "$hours hours" }
+            "Versions below $minimum have a grace period of $period from the first time the installation sees that minimum, after which updating is required to sign in."
         }
-    }
+    } else { 'Updates are optional under the selected minimum-version policy.' }
+    $cache = if ($Policy.cache_invalidation_before) { "The cache is cleared for versions before $($Policy.cache_invalidation_before)." } else { 'The cache is retained.' }
+    $settings = if ($Policy.settings_reset_before) { "Settings are reset for versions before $($Policy.settings_reset_before)." } else { 'Settings are retained and migrated automatically where necessary.' }
+    "$update`n`n$cache $settings"
+}
 
-    $changeText = $changes -join "`n"
-
-    $notes = @"
+function Get-KeshiiReleaseNotes($Tag, $Context, $Policy, [datetime]$Date = (Get-Date), [switch]$Published) {
+    $version = $Tag.TrimStart('v')
+    $dateText = $Date.ToString('d MMMM yyyy', [Globalization.CultureInfo]::GetCultureInfo('en-AU'))
+    $dateLabel = if ($Published) { 'Released' } else { 'Prepared' }
+    $new = Join-KeshiiNoteSection $Context.New 'No new distribution-specific features or changes in this release.'
+    $included = Join-KeshiiNoteSection $Context.Included 'No independently included contributions awaiting upstream integration.'
+    $integrated = Join-KeshiiNoteSection $Context.Integrated 'No contributions integrated into the included upstream revision.'
+    $upstream = Join-KeshiiNoteSection $Context.Upstream $(if ($Context.Last) { 'No new user-facing upstream changes in this release.' } else { 'Initial distribution; there is no previous published release for comparison.' })
+    $policyText = Get-KeshiiPolicyNotes $Policy
+    $changelog = if ($Context.Last) { "https://github.com/etherealkeshii/Aurora-Viewer/compare/$($Context.Last.Tag)...$Tag" } else { "https://github.com/etherealkeshii/Aurora-Viewer/commits/$Tag" }
+    @"
 # Aurora Viewer-Keshii
 
 **Version:** $version
-**Prepared:** $date
+
 **Platforms:** Windows x64, Linux x64, macOS ARM64
 
-This independent distribution of Aurora Viewer includes my contributions, additional features and official Aurora Viewer improvements.
+**${dateLabel}:** $dateText
+
+This independent distribution of Aurora Viewer includes my contributions, additional features awaiting upstream integration, and official Aurora Viewer improvements.
 
 ## New features and improvements
 
-$changeText
+$new
+
+## Included viewer features
+
+$included
 
 ## Integrated upstream contributions
 
+$integrated
+
 ## Latest upstream improvements
+
+$upstream
+
+## Downloads
+
+| Platform | Architecture | Package |
+|---|---|---|
+| Windows | x64 | ZIP |
+| Linux | x64 | TAR.GZ |
+| macOS | Apple Silicon ARM64 | DMG |
+
+Windows debugging symbols are also available for crash diagnostics. They are not required to run the viewer.
 
 ## Installation
 
-### Windows x64
-Extract the Windows ZIP archive and launch aurora-viewer-Keshii.exe.
+### Windows
 
-### Linux x64
-Extract the Linux archive and launch aurora-viewer-Keshii.
+1. Download the Windows x64 ZIP archive.
+2. Extract its complete contents into a directory of your choice.
+3. Launch aurora-viewer-Keshii.exe.
 
-### macOS ARM64
-Mount the DMG and copy Aurora Viewer-Keshii.app into Applications.
+### Linux
 
-The macOS application is ad-hoc signed but is not Apple-notarised. macOS may require manual approval on first launch.
+1. Download the Linux x64 TAR.GZ archive.
+2. Extract its complete contents.
+3. Launch aurora-viewer-Keshii from the extracted directory.
+
+### macOS
+
+1. Download the macOS ARM64 DMG.
+2. Mount the disk image.
+3. Copy Aurora Viewer-Keshii.app into your Applications folder.
+4. Launch Aurora Viewer-Keshii.
+
+The macOS application is ad-hoc signed but is not Apple-notarised. macOS may require manual approval when launching it for the first time.
 
 ## Release policy
 
 This distribution operates under an independent signed release policy.
 
+$policyText
+
+Release package checksums and update metadata are independently signed.
+
+<!-- KESHII_BUILD_VERIFICATION -->
+
 ## Disclaimer
 
-This is an independent distribution and is not an official Aurora Viewer release. This software is not provided or supported by Linden Lab, the makers of Second Life.
+This is an independent distribution and is not an official Aurora Viewer release. Features awaiting upstream review may differ from those eventually incorporated into the official viewer.
+
+This software is not provided or supported by Linden Lab, the makers of Second Life.
 
 - [Distribution support](https://github.com/etherealkeshii/Aurora-Viewer/issues)
 - [Downloads](https://github.com/etherealkeshii/Aurora-Viewer/releases)
 - [Upstream project](https://github.com/Aurora-Viewer/Aurora-Viewer)
 - [Upstream privacy information](https://aurora-viewer.org/privacy/)
 
-Maintained by ケシイ.
+**Maintained by ケシイ (@etherealkeshii).**
+
 https://keshii.me/
+
+**Full Changelog:** $changelog
 "@
+}
+
+function Read-KeshiiReleaseNotes($Tag, $Commit, $Context, $Policy) {
+    $version = $Tag.TrimStart('v')
+    $notes = Get-KeshiiReleaseNotes $Tag $Context $Policy
 
     $file = Join-Path ([IO.Path]::GetTempPath()) "aurora-release-$version.md"
 
@@ -166,7 +439,7 @@ https://keshii.me/
         [IO.File]::WriteAllText($file, $notes, [Text.UTF8Encoding]::new($false))
 
         Show-Logo 'Step 5/5 · Release description'
-        Write-Color '  Review and edit the proposed release notes.' ink
+        Write-Color '  Review and edit the proposed release notes; retain the build verification marker.' ink
         Write-Color "  File: $file" muted
 
         if ($IsMacOS) {
@@ -185,6 +458,9 @@ https://keshii.me/
 
         if ([string]::IsNullOrWhiteSpace($result)) {
             throw 'Release notes cannot be empty.'
+        }
+        if ([regex]::Matches($result, [regex]::Escape('<!-- KESHII_BUILD_VERIFICATION -->')).Count -ne 1) {
+            throw 'Release notes must retain exactly one build verification marker.'
         }
 
         return $result
@@ -205,13 +481,8 @@ function New-AuroraRelease($Repo) {
     $commit = git -C $Paths.Repo rev-parse --verify refs/remotes/fork/keshii/distribution
     if ($LASTEXITCODE -ne 0) { Write-Color '  Distribution branch not found.' danger; Wait-Back; return }
     Write-Color "  Distribution commit: $commit" muted
-    $ctx = Get-ReleaseContext $Repo
-    $summary = "$($ctx.Prs.Count) merged PRs"
-    git -C $Paths.Repo fetch origin --tags --quiet
-    if ($LASTEXITCODE -ne 0) {
-        Write-Color '  Could not fetch upstream Aurora version tags.' danger
-        Wait-Back; return
-    }
+    $ctx = Get-ReleaseContext $Repo $commit
+    $summary = "$($ctx.Prs.Count) user-facing upstream PRs"
 
     $tags = @(git -C $Paths.Repo tag --list)
     if ($LASTEXITCODE -ne 0) {
@@ -236,7 +507,7 @@ function New-AuroraRelease($Repo) {
     $pick = Show-Menu 'Step 1/5 · Which number?' $items {
         Show-Logo 'New release'
         Write-Color "  Last release: $(if ($ctx.Last) { $ctx.Last.Tag } else { 'none' })" muted
-        Write-Color "  PRs merged since: $($ctx.Prs.Count) ($summary)" muted
+        Write-Color "  Upstream PRs included since: $($ctx.Prs.Count) ($summary)" muted
         $limit = if ($Interactive) { [Math]::Max(0, [Math]::Min(12, $Host.UI.RawUI.WindowSize.Height - 17)) } else { 12 }
         foreach ($p in $ctx.Prs | Select-Object -First $limit) {
             $line = "    #$($p.number)".PadRight(10) + "$($p.title)"
@@ -255,10 +526,10 @@ function New-AuroraRelease($Repo) {
     }
     if ($tag -cnotmatch '-Keshii$') { $tag += '-Keshii' }
     if (git -C $Paths.Repo tag --list $tag) { Write-Color "  The tag $tag already exists." danger; Wait-Back; return }
-    $policy = Get-UpdatePolicy -RepoPath $Paths.Repo -Tag $tag -BaseTag $(if ($ctx.Last) { $ctx.Last.Tag }) -Ref $commit
+    $policy = Get-UpdatePolicy -RepoPath $Paths.Repo -Tag $tag -BaseTag $ctx.PolicyBaseTag -Ref $commit
     $policy = Read-ReleaseMaintenance $policy
     if (-not $policy) { return }
-    $notes = Read-KeshiiReleaseNotes $tag $commit $ctx
+    $notes = Read-KeshiiReleaseNotes $tag $commit $ctx $policy
     if (-not $notes) { return }
     Show-Logo 'Confirmation of the release'
     Write-Color "  $tag, from distribution commit $commit." ink

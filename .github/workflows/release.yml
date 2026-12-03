@@ -376,7 +376,8 @@ jobs:
             cp .github/release-notes-header.md "$notes"
           fi
 
-          cat >> "$notes" <<'EOF'
+          verification="$RUNNER_TEMP/keshii-build-verification.md"
+          cat > "$verification" <<'EOF'
 
           ## Build verification
 
@@ -384,11 +385,30 @@ jobs:
           - Linux x64 compilation and packaging successful.
           - macOS ARM64 compilation and packaging successful.
           - macOS application code signature verified.
+          - macOS executable architecture verified.
           - macOS DMG integrity verified.
           - Packaged executable versions verified.
           - Release package checksums verified.
           - Independent update signatures generated.
           EOF
+
+          python3 - "$notes" "$verification" <<'PY'
+          from pathlib import Path
+          import sys
+
+          notes, verification = map(Path, sys.argv[1:])
+          text = notes.read_text(encoding="utf-8")
+          block = verification.read_text(encoding="utf-8").strip()
+          marker = "<!-- KESHII_BUILD_VERIFICATION -->"
+          if text.count(marker) > 1:
+              raise SystemExit("Duplicate build verification marker")
+          if marker in text:
+              text = text.replace(marker, block)
+          else:
+              # Older annotated tags do not have the new marker.
+              text = text.rstrip() + "\n\n" + block
+          notes.write_text(text.rstrip() + "\n", encoding="utf-8")
+          PY
 
           echo "RELEASE_NOTES=$notes" >> "$GITHUB_ENV"
 
@@ -405,5 +425,5 @@ jobs:
             files+=("$package" "$package.sha256" "$package.sha256.sig")
           done
           files+=(aurora-update-policy.json aurora-update-policy.json.sig)
-          gh release create "$TAG" "${files[@]}"             --repo "$GH_REPO"             --title "Aurora Viewer-Keshii $version"             --notes-file "$RELEASE_NOTES"             --generate-notes             --verify-tag             --draft
+          gh release create "$TAG" "${files[@]}"             --repo "$GH_REPO"             --title "Aurora Viewer-Keshii $version"             --notes-file "$RELEASE_NOTES"             --verify-tag             --draft
           gh release edit "$TAG"             --repo "$GH_REPO"             --draft=false             --prerelease=false             --latest
