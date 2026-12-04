@@ -11,8 +11,12 @@ on:
         required: true
         type: string
       run_id:
-        description: Original successful build run ID
+        description: Original build run ID
         required: true
+        type: string
+      macos_run_id:
+        description: Private macOS recovery build run ID
+        required: false
         type: string
 
 concurrency:
@@ -48,6 +52,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RECOVERY_TAG: ${{ inputs.tag }}
           RECOVERY_RUN: ${{ inputs.run_id }}
+          PRIVATE_RUN: ${{ inputs.macos_run_id }}
         run: |
           set -euo pipefail
 
@@ -56,6 +61,9 @@ jobs:
             tag="$RECOVERY_TAG"
             run_id="$RECOVERY_RUN"
             [[ "$run_id" =~ ^[0-9]+$ ]]
+            if [ -n "$PRIVATE_RUN" ]; then
+              [[ "$PRIVATE_RUN" =~ ^[0-9]+$ ]]
+            fi
           else
             test "$GITHUB_EVENT_NAME" = push
             test "$GITHUB_REF_TYPE" = tag
@@ -84,13 +92,22 @@ jobs:
               '
 
             gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?filter=latest&per_page=100" |
-              jq -se '
+              jq -se --arg private "$PRIVATE_RUN" '
                 [.[].jobs[]] as $jobs |
-                all(["authorize", "windows", "linux", "macos"][];
+                all(["authorize", "windows", "linux"][];
                   . as $name |
                   any($jobs[]; .name == $name and .conclusion == "success")
                 ) and
-                any($jobs[]; .name == "publish" and .conclusion == "failure")
+                (
+                  ($private == "" and
+                    any($jobs[]; .name == "macos" and .conclusion == "success") and
+                    any($jobs[]; .name == "publish" and .conclusion == "failure"))
+                  or
+                  ($private != "" and
+                    any($jobs[]; .name == "macos" and
+                      (.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")) and
+                    any($jobs[]; .name == "publish" and .conclusion == "skipped"))
+                )
               '
           else
             test "$commit" = "$(git rev-parse HEAD)"
@@ -220,60 +237,104 @@ jobs:
           retention-days: 7
 
   macos:
-    needs: windows
-    runs-on: macos-15
+    needs: [authorize, windows]
+    if: >-
+      ${{
+        always() && !cancelled() &&
+        needs.authorize.result == 'success' &&
+        (
+          (github.event_name == 'push' &&
+           needs.windows.result == 'success') ||
+          (github.event_name == 'workflow_dispatch' &&
+           inputs.macos_run_id != '')
+        )
+      }}
+    runs-on: ubuntu-latest
+    environment: keshii-release
+    timeout-minutes: 210
+    permissions:
+      contents: read
+
     env:
-      TAG: ${{ github.ref_name }}
-      APP: Aurora Viewer-Keshii.app
+      TAG: ${{ needs.authorize.outputs.tag }}
+      COMMIT: ${{ needs.authorize.outputs.commit }}
+      PRIVATE_REPO: etherealkeshii/aurora-build-infrastructure
+
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Rust stable
-        run: rustup toolchain install --profile minimal --no-self-update
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Build
+      - name: Obtain private macOS build
+        shell: bash
         env:
-          CARGO_PROFILE_RELEASE_STRIP: debuginfo
+          GH_TOKEN: ${{ secrets.KESHII_BUILD_TOKEN }}
+          RECOVERY_MACOS_RUN: ${{ inputs.macos_run_id }}
         run: |
-          export AURORA_VERSION_TAG="$TAG"
-          cargo build --release --locked -p aurora-viewer
-      - name: Verify compiled version
-        shell: pwsh
-        run: ./scripts/verify-version.ps1 -Exe target/release/aurora-viewer-Keshii -Tag $env:TAG
-      - name: Application
-        shell: pwsh
-        run: ./scripts/package-macos.ps1 -Exe target/release/aurora-viewer-Keshii -Out $env:APP
-      - name: Sign (ad hoc)
-        run: codesign --force --sign - "$APP"
-      - name: Check the application
-        run: |
-          codesign --verify --strict --verbose=2 "$APP"
-          test "$(uname -m)" = arm64
-          lipo "$APP/Contents/MacOS/aurora-viewer-Keshii" -verify_arch arm64
-          "$APP/Contents/MacOS/aurora-viewer-Keshii" --version
-      - name: Disk image
-        run: |
+          set -euo pipefail
+
+          test -n "$GH_TOKEN"
+          [[ "$TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?-Keshii$ ]]
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]
+
+          if [ -n "$RECOVERY_MACOS_RUN" ]; then
+            run_id="$RECOVERY_MACOS_RUN"
+          else
+            run_id="$(gh api --method POST               -H 'X-GitHub-Api-Version: 2026-03-10'               "repos/$PRIVATE_REPO/actions/workflows/macos-release.yml/dispatches"               -f ref=main               -f "inputs[tag]=$TAG"               -f "inputs[commit]=$COMMIT"               --jq '.workflow_run_id')"
+          fi
+
+          [[ "$run_id" =~ ^[0-9]+$ ]]
+          echo "Private macOS build: $run_id"
+
+          workflow_id="$(gh api "repos/$PRIVATE_REPO/actions/workflows/macos-release.yml" --jq .id)"
+
+          while true; do
+            run="$(gh api "repos/$PRIVATE_REPO/actions/runs/$run_id")"
+
+            jq -e --arg tag "$TAG" --arg repo "$PRIVATE_REPO" --argjson workflow "$workflow_id" '
+              .workflow_id == $workflow and
+              .head_repository.full_name == $repo and
+              .head_branch == "main" and
+              .event == "workflow_dispatch" and
+              .actor.login == "etherealkeshii" and
+              .triggering_actor.login == "etherealkeshii" and
+              .display_title == ("Build macOS " + $tag)
+            ' <<< "$run" > /dev/null
+
+            status="$(jq -r .status <<< "$run")"
+            if [ "$status" = completed ]; then
+              test "$(jq -r .conclusion <<< "$run")" = success
+              break
+            fi
+            sleep 15
+          done
+
+          gh run download "$run_id"             --repo "$PRIVATE_REPO"             --name release-macos             --dir macos-release
+
+          cd macos-release
+
+          jq -e --arg tag "$TAG" --arg commit "$COMMIT" --arg run "$run_id" '
+            .tag == $tag and
+            .commit == $commit and
+            .run_id == $run
+          ' build-provenance.json
+
           dmg="Aurora-Viewer-${TAG#v}-macOS-arm64.dmg"
-          stage="$RUNNER_TEMP/dmg"
-          mkdir -p "$stage"
-          ditto "$APP" "$stage/$APP"
-          ln -s /Applications "$stage/Applications"
-          hdiutil create -volname "Aurora Viewer-Keshii" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$dmg"
-          hdiutil verify "$dmg"
-          shasum -a 256 "$dmg" > "$dmg.sha256"
+          test -s "$dmg"
+          test -s "$dmg.sha256"
+
+          actual="$(sha256sum "$dmg")"
+          test "$(cat "$dmg.sha256")" = "$actual"
+
           echo "ARCHIVE=$dmg" >> "$GITHUB_ENV"
+
       - name: Release files
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: release-macos
           path: |
-            ${{ env.ARCHIVE }}
-            ${{ env.ARCHIVE }}.sha256
+            macos-release/${{ env.ARCHIVE }}
+            macos-release/${{ env.ARCHIVE }}.sha256
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
 
   publish:
     needs: [authorize, windows, linux, macos]
@@ -294,7 +355,10 @@ jobs:
            github.ref == 'refs/heads/keshii/distribution' &&
            needs.windows.result == 'skipped' &&
            needs.linux.result == 'skipped' &&
-           needs.macos.result == 'skipped')
+           (
+             (inputs.macos_run_id == '' && needs.macos.result == 'skipped') ||
+             (inputs.macos_run_id != '' && needs.macos.result == 'success')
+           ))
         )
       }}
     runs-on: ubuntu-latest
@@ -332,7 +396,7 @@ jobs:
         with:
           name: release-macos
           github-token: ${{ github.token }}
-          run-id: ${{ needs.authorize.outputs.run_id }}
+          run-id: ${{ inputs.macos_run_id != '' && github.run_id || needs.authorize.outputs.run_id }}
 
       - name: Verify release files
         shell: bash
