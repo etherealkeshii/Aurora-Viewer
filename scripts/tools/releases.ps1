@@ -205,11 +205,16 @@ function Get-ReleaseContext($Repo, [string]$Commit, [string]$ExcludeTag, $Before
     $upstream = Invoke-KeshiiGit @('merge-base', $Commit, 'refs/remotes/origin/main')
     $oldUpstream = if ($last) { Invoke-KeshiiGit @('merge-base', $last.Commit, 'refs/remotes/origin/main') }
     if ($oldUpstream -and -not (Test-KeshiiAncestor $oldUpstream $upstream)) { throw 'The included upstream history is not a forward update.' }
-    $ownJson = (Invoke-KeshiiGh @('pr', 'list', '-R', 'Aurora-Viewer/Aurora-Viewer', '--author', 'etherealkeshii', '--state', 'all', '--limit', '1000', '--json', 'number,title,state,mergeCommit,commits')) -join "`n"
+    $ownJson = (Invoke-KeshiiGh @('pr', 'list', '-R', 'Aurora-Viewer/Aurora-Viewer', '--author', 'etherealkeshii', '--state', 'all', '--limit', '1000', '--json', 'number,title,state,mergeCommit')) -join "`n"
     if (-not $ownJson.Trim().StartsWith('[')) { throw 'Malformed PR history.' }
     $ownItems = $ownJson | ConvertFrom-Json
     $ownPrs = @($ownItems | Where-Object { $_ })
     if ($ownPrs.Count -ge 1000) { throw 'PR history exceeded the query limit; release notes need a paginated query.' }
+    foreach ($pr in $ownPrs) {
+        $commitJson = (Invoke-KeshiiGh @('pr', 'view', [string]$pr.number, '-R', 'Aurora-Viewer/Aurora-Viewer', '--json', 'commits')) -join "`n"
+        $commitData = $commitJson | ConvertFrom-Json
+        $pr | Add-Member -NotePropertyName commits -NotePropertyValue @($commitData.commits | Where-Object { $_ }) -Force
+    }
     $integrated = @($ownPrs | Where-Object { $_.state -eq 'MERGED' -and $_.mergeCommit.oid -and (Test-KeshiiAncestor $_.mergeCommit.oid $upstream) } | Sort-Object number)
     $integratedNumbers = @($integrated | ForEach-Object number)
     $forkRows = @(Get-KeshiiCommitRows "$upstream..$Commit")

@@ -67,6 +67,10 @@ try {
         } elseif ($Arguments[0] -eq 'pr' -and $Arguments[1] -eq 'list') {
             Assert-Notes ($Arguments -contains 'Aurora-Viewer/Aurora-Viewer') 'Contributions must be queried upstream.'
             ConvertTo-Json -InputObject $own -Depth 8 -Compress
+        } elseif ($Arguments[0] -eq 'pr' -and $Arguments[1] -eq 'view' -and $Arguments[-1] -eq 'commits') {
+            $entry = $own | Where-Object { $_.number -eq [int]$Arguments[2] } | Select-Object -First 1
+            if (-not $entry) { throw "Unexpected fixture PR: $($Arguments[2])" }
+            @{ commits = @($entry.commits) } | ConvertTo-Json -Depth 8 -Compress
         } elseif ($Arguments[0] -eq 'pr' -and $Arguments[1] -eq 'view' -and $Arguments[2] -eq '101') {
             @{ number = 101; title = 'Official upstream improvement'; state = 'MERGED'; author = @{ login = 'fixture-contributor'; is_bot = $false }; mergeCommit = @{ oid = $script:fixtureUpstreamCommit } } | ConvertTo-Json -Depth 8 -Compress
         } else { throw "Unexpected GitHub call: $Arguments" }
