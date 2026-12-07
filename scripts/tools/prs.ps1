@@ -288,7 +288,11 @@ function Send-Toast([string]$Title, [string]$Text) {
             notify-send --app-name='Aurora Tools' -- $Title $Text 2>$null
             $sent = $LASTEXITCODE -eq 0
         }
-        if (-not $sent) { [Console]::Beep() }
+        if (-not $sent) { [Console]::Write("`a") }
+        return
+    }
+    if (-not $IsWindows) {
+        [Console]::Write("`a")
         return
     }
     try {

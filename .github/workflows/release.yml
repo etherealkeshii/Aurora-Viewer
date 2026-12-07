@@ -189,7 +189,8 @@ jobs:
           retention-days: 7
 
   linux:
-    needs: windows
+    needs: authorize
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     env:
       TAG: ${{ github.ref_name }}
@@ -237,21 +238,20 @@ jobs:
           retention-days: 7
 
   macos:
-    needs: [authorize, windows]
+    needs: authorize
     if: >-
       ${{
         always() && !cancelled() &&
         needs.authorize.result == 'success' &&
         (
-          (github.event_name == 'push' &&
-           needs.windows.result == 'success') ||
+          github.event_name == 'push' ||
           (github.event_name == 'workflow_dispatch' &&
            inputs.macos_run_id != '')
         )
       }}
     runs-on: ubuntu-latest
     environment: keshii-release
-    timeout-minutes: 210
+    timeout-minutes: 270
     permissions:
       contents: read
 
