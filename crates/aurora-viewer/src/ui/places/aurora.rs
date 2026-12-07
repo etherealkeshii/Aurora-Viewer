@@ -1851,7 +1851,7 @@ pub(super) fn name_dialog(ctx: &egui::Context, p: &Palette, id: &str, prompt: &s
     let mut done = None;
     let modal = widgets::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
         ui.set_width(320.0);
-        ui.label(egui::RichText::new(prompt).size(12.5).color(p.ink));
+        crate::ui::widgets::dialog_text(ui, egui::RichText::new(prompt).size(12.5).color(p.ink));
         ui.add_space(6.0);
         let r = ui.add(egui::TextEdit::singleline(name).char_limit(63).desired_width(f32::INFINITY));
         r.request_focus();
@@ -2229,7 +2229,10 @@ mod tests {
 
     /// Landmarks 10 (sub-folder 11), Favorites 20, Trash 30.
     fn inventory() -> Inventory {
-        let mut inv = Inventory::default();
+        let mut inv = Inventory {
+            owner: id(7),
+            ..Default::default()
+        };
         let contents = |f: InvFolder, folders: Vec<InvFolder>, items: Vec<InvItem>| FolderContents {
             folder_id: f.id,
             owner_id: Uuid::nil(),

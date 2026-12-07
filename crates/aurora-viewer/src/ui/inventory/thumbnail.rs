@@ -828,6 +828,7 @@ mod tests {
             let theme = crate::theme::Theme::default();
             theme.apply(&ctx, 1.0);
             let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            world.inventory.owner = Uuid::from_u128(2);
             let root = Uuid::from_u128(1);
             let target = Uuid::from_u128(500);
             let asset = Uuid::from_u128(1001);
@@ -855,6 +856,7 @@ mod tests {
                         name: if i == 100 { "Needle".into() } else { format!("A texture {i:03}") },
                         asset_type: 0,
                         inv_type: 0,
+                        owner: Uuid::from_u128(2),
                         owner_mask: rules::COPY | rules::TRANSFER,
                         ..Default::default()
                     })
@@ -969,7 +971,10 @@ mod tests {
 
     #[test]
     fn an_item_image_comes_from_a_copy_and_transfer_texture_built_in_local_or_demo() {
-        let mut inv = Inventory::default();
+        let mut inv = Inventory {
+            owner: Uuid::from_u128(2),
+            ..Default::default()
+        };
         let root = Uuid::from_u128(1);
         inv.root = root;
         let (open, no_transfer, unknown) = (Uuid::from_u128(0x61), Uuid::from_u128(0x62), Uuid::from_u128(0x63));
@@ -979,6 +984,7 @@ mod tests {
                 parent: root,
                 asset_id: open,
                 asset_type: 0,
+                owner: inv.owner,
                 owner_mask: rules::COPY | rules::TRANSFER,
                 ..Default::default()
             },
@@ -987,6 +993,7 @@ mod tests {
                 parent: root,
                 asset_id: no_transfer,
                 asset_type: 0,
+                owner: inv.owner,
                 owner_mask: rules::COPY,
                 ..Default::default()
             },
@@ -1031,7 +1038,10 @@ mod tests {
         ] {
             let ctx = egui::Context::default();
             let p = crate::theme::Theme::default().palette();
-            let mut inv = Inventory::default();
+            let mut inv = Inventory {
+                owner: Uuid::from_u128(4),
+                ..Default::default()
+            };
             let item = Uuid::from_u128(1);
             inv.items.insert(
                 item,
@@ -1039,6 +1049,7 @@ mod tests {
                     id: item,
                     asset_id: Uuid::from_u128(2),
                     asset_type: kind,
+                    owner: inv.owner,
                     owner_mask: mask,
                     ..Default::default()
                 },
@@ -1051,6 +1062,7 @@ mod tests {
                         id: link,
                         asset_id: item,
                         asset_type: 24,
+                        owner: inv.owner,
                         ..Default::default()
                     },
                 );
@@ -1104,6 +1116,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::Theme::default().apply(&ctx, 1.0);
         let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.inventory.owner = Uuid::from_u128(2);
         let root = Uuid::from_u128(1);
         world.inventory.root = root;
         world.inventory.created_folders(vec![aurora_net::inventory::InvFolder {
@@ -1125,6 +1138,7 @@ mod tests {
                     created_at: date,
                     asset_type: 0,
                     inv_type: 0,
+                    owner: Uuid::from_u128(2),
                     owner_mask: rules::COPY | rules::TRANSFER,
                     ..Default::default()
                 })
