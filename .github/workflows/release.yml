@@ -284,18 +284,42 @@ jobs:
 
           workflow_id="$(gh api "repos/$PRIVATE_REPO/actions/workflows/macos-release.yml" --jq .id)"
 
-          while true; do
-            run="$(gh api "repos/$PRIVATE_REPO/actions/runs/$run_id")"
+          verified=false
+          attempts=0
 
-            jq -e --arg tag "$TAG" --arg repo "$PRIVATE_REPO" --argjson workflow "$workflow_id" '
-              .workflow_id == $workflow and
-              .head_repository.full_name == $repo and
-              .head_branch == "main" and
-              .event == "workflow_dispatch" and
-              .actor.login == "etherealkeshii" and
-              .triggering_actor.login == "etherealkeshii" and
-              .display_title == ("Build macOS " + $tag)
-            ' <<< "$run" > /dev/null
+          while true; do
+            if run="$(gh api "repos/$PRIVATE_REPO/actions/runs/$run_id")" &&
+              jq -e --arg tag "$TAG" --arg repo "$PRIVATE_REPO" --argjson workflow "$workflow_id" '
+                .workflow_id == $workflow and
+                .head_repository.full_name == $repo and
+                .head_branch == "main" and
+                .event == "workflow_dispatch" and
+                .actor.login == "etherealkeshii" and
+                .triggering_actor.login == "etherealkeshii" and
+                .display_title == ("Build macOS " + $tag)
+              ' <<< "$run" > /dev/null; then
+              verified=true
+            else
+              attempts=$((attempts + 1))
+              echo "Private macOS provenance verification failed (attempt $attempts)." >&2
+              if [ -n "$run" ]; then
+                jq -c '{
+                  workflow_id,
+                  head_repository: .head_repository.full_name,
+                  head_branch,
+                  event,
+                  actor: .actor.login,
+                  triggering_actor: .triggering_actor.login,
+                  display_title
+                }' <<< "$run" >&2 || true
+              fi
+              if [ "$verified" = true ] || [ "$attempts" -ge 13 ]; then
+                echo "::error::Private macOS build provenance could not be verified."
+                exit 1
+              fi
+              sleep 5
+              continue
+            fi
 
             status="$(jq -r .status <<< "$run")"
             if [ "$status" = completed ]; then
