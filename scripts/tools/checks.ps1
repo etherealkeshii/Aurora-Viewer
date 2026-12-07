@@ -226,7 +226,7 @@ function Install-LinuxTool([string]$Id, [string]$What) {
 }
 
 function Get-MsvcName {
-    if ($IsLinux) { return }
+    if (-not $IsWindows) { return }
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     if (Test-Path $vswhere) {
         & $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property displayName | Select-Object -First 1
@@ -250,7 +250,7 @@ function Get-Checks($P, [switch]$Offline) {
         $missing = Get-MissingDesktopTools
         if ($missing) { & $add (New-Check desktop 'Desktop tools' "without $($missing -join ', ')" stale (Get-InstallText 'DesktopTools' 'the desktop tools' '')) }
         else { & $add (New-Check desktop 'Desktop tools' 'links, notifications, clipboard' ok 'nothing to do') }
-    } else {
+    } elseif ($IsWindows) {
         $msvc = Get-MsvcName
         & $add (New-Check msvc 'Visual Studio C++ tools' $msvc $(if ($msvc) { 'ok' } else { 'todo' }) $(if ($msvc) { 'nothing to do' } else { 'installed with winget (several GB)' }))
     }
