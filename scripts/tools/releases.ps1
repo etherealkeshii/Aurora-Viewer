@@ -95,6 +95,23 @@ function Test-KeshiiUserFacing([string]$Subject) {
     $Subject -notmatch '^(?:docs|fix|feat|chore|test|ci|refactor)\(tooling\):'
 }
 
+function Test-KeshiiViewerChange([string]$Sha) {
+    $files = @(Invoke-KeshiiGit @('diff-tree', '--root', '--no-commit-id', '--name-only', '-r', $Sha))
+    $runtime = @($files | Where-Object {
+        $_ -match '^crates/' -and
+        $_ -notmatch '(^|/)(tests?|benches|fixtures|testdata|examples)(/|$)' -and
+        $_ -notmatch '(^|/)(tests?|test_[^/]+|[^/]+_tests?)\.rs$' -and
+        $_ -notmatch '\.md$'
+    })
+    $runtime.Count -gt 0
+}
+
+function Get-KeshiiCommitTrailer([string]$Sha, [string]$Key) {
+    Invoke-KeshiiGit @('show', '-s', "--format=%(trailers:key=$Key,valueonly,unfold)", $Sha) |
+        ForEach-Object { $_.Trim() } |
+        Where-Object { $_ }
+}
+
 function Get-KeshiiPrLine($Pr) {
     $descriptions = @{
         4461 = 'Automatic closure of the notification panel when the final notification is dismissed'
@@ -111,16 +128,29 @@ function Get-KeshiiPrLine($Pr) {
         5202 = 'Conversation text no longer overflows into the sidebar'
         5204 = 'Colour emoji are preserved when copying profile text'
         5213 = 'Restored relevance ranking for Places search results'
-        5268 = 'Bounded object contents transfers with confirmation of item arrivals'
+        5268 = 'Continuous, rate-controlled object contents transfers with confirmation of item arrivals, interruption handling and clear timeout feedback'
         5367 = 'Folder creation in the Legacy Places Landmarks tab'
         5372 = 'Legacy Places inventory management: cut, copy, paste, rename and delete'
         5379 = 'Spelling suggestions and standard text-editing actions in the standalone Local Chat bar'
         5446 = 'Colour emoji in scripted dialog messages and buttons'
-        5557 = 'User-activated windows appear in front immediately, without a visible stacking correction'
+        5557 = 'Immediate foreground placement of user-activated windows, including profile photo previews'
+        5734 = 'Preservation of local instant message history when server-side conversation archives are incomplete'
+        5748 = 'Restored inventory thumbnail drag and drop and clipboard operations'
+        6084 = 'Independently configurable Now Playing text colour in Local Chat'
+        6119 = 'Correct handling of whitespace in inventory name searches'
+        6123 = 'Confirmation before taking locked objects into inventory'
+        6136 = 'Correct conversion of consecutive emoji shortcodes'
+        6235 = 'Accurate instant message receipt timestamps following grid clock refinement'
+        6240 = 'Dedicated context menus for web hyperlinks in chat'
+        6247 = 'Preservation of command-line login requests during startup update checks'
+        6252 = 'Correct whitespace alignment in floating text'
+        6258 = 'Restoration of retained photo mode camera framing'
+        6260 = 'Environment dropdowns use the available horizontal space'
     }
     $number = [int]$Pr.number
     $text = if ($descriptions.ContainsKey($number)) { $descriptions[$number] } else { ConvertTo-KeshiiNoteText $Pr.title }
-    "- $text ([#$number](https://github.com/Aurora-Viewer/Aurora-Viewer/pull/$number))."
+    $credit = if ($number -eq 6240) { ' Additional regression testing contributed by @Diviniity.' } else { '' }
+    "- $text ([#$number](https://github.com/Aurora-Viewer/Aurora-Viewer/pull/$number)).$credit"
 }
 
 function Get-KeshiiPatchId([string]$Sha) {
@@ -141,6 +171,23 @@ function Get-KeshiiIncludedPrs($OwnPrs, $ForkRows) {
         '657e4a55a' = 4823; '736925364' = 5084; 'eb08c6bd2' = 5110
         'abd250fb8' = 5268; 'bf4d8a074' = 5367; '598847548' = 5372
         '0e2fd1fbe' = 5379; '0e3a12bf6' = 5446; '4adaccdd7' = 5557
+        '10eaba0c5' = 5734; '2dd3172f3' = 5748
+        '9a75b10fb' = 6084
+        'd44261bdb' = 5268; '12af91a7b' = 5268
+        '550ac037d' = 5268; 'f06b61845' = 5268
+        'ec72faec0' = 5268
+        'e3abb4c25a541f926e84cdc9f76fa086cef36792' = 5268
+        '4e837a8ae1145b8a6032fbcebea775985aa8dfd0' = 5268
+        '0bb938bd7f37b52bd5b1da7a01b3d9762c7516b2' = 6260
+        'c7bcb2e1932786bf7c8c93e3762fe8d7b1d96b9d' = 6258
+        '9eae2381cd74137315fd58e81311aa4f859e7ae4' = 6252
+        '22efb2d757157f8cb66ef828ac17fa267402e83a' = 6247
+        'fcad2fd20929f46130a06f0728bef529a7d39e5e' = 6240
+        'fb60fac45f7a2d50650ddbabccf1b15483d6b020' = 6240
+        'f740d6d15b14492f5400bab852e3e53c453e5029' = 6235
+        'e433ed0687dd6389d1d72504c989d0993014a1fe' = 6123
+        'd95077cd081065df6e99850a8994c46bd39d933f' = 6119
+        '0592afac5a57c7023ddc69e02ec1feb63c74c15e' = 5557
     }
     $bySource = @{}
     $byPatch = @{}
@@ -164,9 +211,19 @@ function Get-KeshiiIncludedPrs($OwnPrs, $ForkRows) {
         } elseif ($bySource.ContainsKey($row.Sha)) {
             $pr = $bySource[$row.Sha]
         } else {
-            $body = (Invoke-KeshiiGit @('show', '-s', '--format=%b', $row.Sha)) -join "`n"
-            if ($body -match '\(cherry picked from commit ([0-9a-f]{40})\)' -and $bySource.ContainsKey($Matches[1])) {
-                $pr = $bySource[$Matches[1]]
+            $provenance = @(Get-KeshiiCommitTrailer $row.Sha 'Keshii-Upstream-PR')
+            if ($provenance.Count) {
+                if ($provenance.Count -ne 1 -or $provenance[0] -notmatch '^[1-9][0-9]*$') {
+                    throw "Invalid upstream PR provenance on $($row.Sha)."
+                }
+                $number = [int]$provenance[0]
+                $pr = $OwnPrs | Where-Object { $_.number -eq $number } | Select-Object -First 1
+                if (-not $pr) { throw "Missing upstream PR metadata for #$number." }
+            } else {
+                $body = (Invoke-KeshiiGit @('show', '-s', '--format=%b', $row.Sha)) -join "`n"
+                if ($body -match '\(cherry picked from commit ([0-9a-f]{40})\)' -and $bySource.ContainsKey($Matches[1])) {
+                    $pr = $bySource[$Matches[1]]
+                }
             }
         }
         if ($pr) { $result[$row.Sha] = $pr } else { $unmatched += $row }
@@ -218,7 +275,10 @@ function Get-ReleaseContext($Repo, [string]$Commit, [string]$ExcludeTag, $Before
     $integrated = @($ownPrs | Where-Object { $_.state -eq 'MERGED' -and $_.mergeCommit.oid -and (Test-KeshiiAncestor $_.mergeCommit.oid $upstream) } | Sort-Object number)
     $integratedNumbers = @($integrated | ForEach-Object number)
     $forkRows = @(Get-KeshiiCommitRows "$upstream..$Commit")
-    $mapped = Get-KeshiiIncludedPrs $ownPrs $forkRows
+    $viewerRows = @($forkRows | Where-Object { Test-KeshiiViewerChange $_.Sha })
+    $viewerShas = @{}
+    foreach ($row in $viewerRows) { $viewerShas[$row.Sha] = $true }
+    $mapped = Get-KeshiiIncludedPrs $ownPrs $viewerRows
     $included = @($mapped.Values | Where-Object { $_.number -notin $integratedNumbers } | Sort-Object number -Unique)
     $new = @()
     $newNumbers = @()
@@ -230,8 +290,17 @@ function Get-ReleaseContext($Repo, [string]$Commit, [string]$ExcludeTag, $Before
                 $new += Get-KeshiiPrLine $pr
                 $newNumbers += $pr.number
             }
-        } elseif (Test-KeshiiUserFacing $row.Subject) {
-            $new += "- $(ConvertTo-KeshiiNoteText $row.Subject)."
+        } else {
+            $explicit = @(Get-KeshiiCommitTrailer $row.Sha 'Keshii-Release-Note')
+            if ($explicit.Count -gt 1) {
+                throw "Multiple release-note descriptions on $($row.Sha)."
+            }
+            if ($explicit.Count -eq 1) {
+                $description = ConvertTo-KeshiiNoteText $explicit[0]
+                $new += "- $($description.TrimEnd('.'))."
+            } elseif ($viewerShas.ContainsKey($row.Sha)) {
+                throw "Unclassified viewer change $($row.Sha): $($row.Subject). Provide verified PR provenance or an explicit release-note description."
+            }
         }
     }
     $latest = @()

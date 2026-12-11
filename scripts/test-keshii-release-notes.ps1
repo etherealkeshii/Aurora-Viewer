@@ -15,27 +15,37 @@ try {
     $null = Invoke-KeshiiGit @('config', 'commit.gpgsign', 'false')
     $null = Invoke-KeshiiGit @('config', 'tag.gpgsign', 'false')
 
-    function Add-FixtureCommit([string]$File, [string]$Title) {
-        [IO.File]::WriteAllText((Join-Path $root $File), $Title + "`n", [Text.UTF8Encoding]::new($false))
+    function Add-FixtureCommit([string]$File, [string]$Title, [string]$Trailer = '') {
+        $path = Join-Path $root $File
+        [void][IO.Directory]::CreateDirectory((Split-Path $path -Parent))
+        [IO.File]::WriteAllText($path, $Title + "`n", [Text.UTF8Encoding]::new($false))
         $null = Invoke-KeshiiGit @('add', '--', $File)
-        $null = Invoke-KeshiiGit @('commit', '-q', '-m', $Title)
+        $arguments = @('commit', '-q', '-m', $Title)
+        if ($Trailer) { $arguments += @('-m', $Trailer) }
+        $null = Invoke-KeshiiGit $arguments
         Invoke-KeshiiGit @('rev-parse', 'HEAD')
     }
 
     $integrated = Add-FixtureCommit 'integrated.txt' 'fix(ui): integrated contribution (#100)'
     $null = Invoke-KeshiiGit @('switch', '-q', '-c', 'distribution')
-    $existing = Add-FixtureCommit 'existing.txt' 'feat(ui): existing independent feature'
+    $existing = Add-FixtureCommit 'crates/viewer/src/existing.rs' 'feat(ui): existing independent feature'
     $null = Invoke-KeshiiGit @('tag', 'v0.9.1-Keshii')
     $null = Invoke-KeshiiGit @('switch', '-q', 'main')
     $script:fixtureUpstreamCommit = Add-FixtureCommit 'upstream.txt' 'fix(ui): official upstream improvement (#101)'
     $upstreamDocs = Add-FixtureCommit 'docs.txt' 'docs(tooling): internal documentation (#102)'
     $null = Invoke-KeshiiGit @('switch', '-q', '-c', 'source')
-    $new = Add-FixtureCommit 'new.txt' 'fix(chat): new independent feature'
+    $new = Add-FixtureCommit 'crates/viewer/src/new.rs' 'fix(chat): new independent feature'
     $null = Invoke-KeshiiGit @('switch', '-q', 'distribution')
     $null = Invoke-KeshiiGit @('merge', '-q', '--no-edit', $upstreamDocs)
     $null = Invoke-KeshiiGit @('cherry-pick', $new)
     $copy = Invoke-KeshiiGit @('rev-parse', 'HEAD')
     Assert-Notes ($copy -ne $new) 'The new contribution must be a distinct cherry-picked commit.'
+    $null = Add-FixtureCommit 'TASKS.md' 'Record PR reference and clarify validation date' 'Keshii-Upstream-PR: 200'
+    $null = Add-FixtureCommit 'docs/TESTING.md' 'Record inventory search validation'
+    $null = Add-FixtureCommit 'crates/viewer/src/new_tests.rs' 'Add regression coverage' 'Keshii-Upstream-PR: 200'
+    $null = Add-FixtureCommit 'crates/viewer/src/followup.rs' 'Address review findings' 'Keshii-Upstream-PR: 201'
+    $null = Add-FixtureCommit 'crates/viewer/src/resolved.rs' 'Conflict-resolved contribution' 'Keshii-Upstream-PR: 203'
+    $null = Add-FixtureCommit 'crates/viewer/src/private.rs' 'Internal implementation title' 'Keshii-Release-Note: Improved private viewer behaviour'
     $null = Add-FixtureCommit 'internal.txt' 'docs(tooling): private housekeeping'
     $target = Add-FixtureCommit 'release.txt' 'Support signed releases'
     $null = Invoke-KeshiiGit @('tag', 'v0.9.2-Keshii')
@@ -50,6 +60,7 @@ try {
         @{ number = 200; title = 'feat(ui): existing independent feature'; state = 'OPEN'; commits = @(@{ oid = $existing }) },
         @{ number = 201; title = 'fix(chat): new independent feature'; state = 'OPEN'; commits = @(@{ oid = $new }) },
         @{ number = 202; title = 'feat(ui): unincorporated open PR'; state = 'OPEN'; commits = @() },
+        @{ number = 203; title = 'fix(ui): conflict-resolved viewer improvement'; state = 'OPEN'; commits = @() },
         @{ number = 103; title = 'fix(ui): future upstream contribution'; state = 'MERGED'; mergeCommit = @{ oid = $future }; commits = @() }
     )
     function Invoke-KeshiiGit([string[]]$Arguments) {
@@ -79,8 +90,13 @@ try {
     $context = Get-ReleaseContext @{ Slug = 'etherealkeshii/Aurora-Viewer' } $target 'v0.9.2-Keshii' '2026-12-03T00:00:00Z'
     Assert-Notes ($context.Last.Tag -eq 'v0.9.1-Keshii') 'The previous published version must win over failed tags and asset releases.'
     Assert-Notes ($context.PolicyBaseTag -eq 'v0.9.9-beta.1-Keshii') 'The policy baseline must remain independent of the notes baseline.'
-    Assert-Notes ($context.Included.Count -eq 2 -and ($context.Included -join ' ') -match '#200' -and ($context.Included -join ' ') -match '#201') 'Both included PRs, including the plain cherry-pick, must be recognised.'
-    Assert-Notes ($context.New.Count -eq 2 -and ($context.New -join ' ') -match '#201' -and ($context.New -join ' ') -notmatch '#200|housekeeping') 'Only newly introduced fork changes belong in the new-features section.'
+    Assert-Notes ($context.Included.Count -eq 3 -and ($context.Included -join ' ') -match '#200' -and ($context.Included -join ' ') -match '#201' -and ($context.Included -join ' ') -match '#203') 'Direct, cherry-picked and explicitly mapped contributions must all be recognised.'
+    $newText = $context.New -join "`n"
+    Assert-Notes ($context.New.Count -eq 3) "Expected three substantive improvements: $newText"
+    Assert-Notes ([regex]::Matches($newText, '\[#201\]').Count -eq 1) 'Multiple commits for one PR must produce exactly one entry.'
+    Assert-Notes ($newText -match '#203') 'Conflict-resolved changes must retain their PR association.'
+    Assert-Notes ($newText -match 'Improved private viewer behaviour') 'Explicit independent release descriptions must be retained.'
+    Assert-Notes ($newText -notmatch '#200|housekeeping|Record PR reference|Record inventory search validation|Support signed releases|Add regression coverage|Address review findings|Internal implementation title') 'Administrative commits and raw implementation titles must not appear.'
     Assert-Notes ($context.Integrated.Count -eq 1 -and $context.Integrated[0] -match '#100') 'An upstream merge after the packaged revision must not be called integrated.'
     Assert-Notes ($context.Upstream.Count -eq 1 -and $context.Upstream[0] -match '#101.*@fixture-contributor') "Unexpected upstream notes: $($context.Upstream -join ' | ')"
     $historical = Get-KeshiiIncludedPrs @(@{ number = 5372; title = 'Inventory'; commits = @() }) @(@{ Sha = '5988475480000000000000000000000000000000'; Subject = 'Inventory' })
@@ -99,6 +115,15 @@ try {
     Assert-Notes ((Get-KeshiiPolicyNotes $policy) -match 'must update before signing in') 'Immediate update requirements must be described accurately.'
     $policy.minimum_supported_version = $null
     Assert-Notes ((Get-KeshiiPolicyNotes $policy) -match 'Updates are optional') 'No minimum must not be described as mandatory expiry.'
+    $unknown = Add-FixtureCommit 'crates/viewer/src/unknown.rs' 'Unclassified runtime change'
+    $rejected = $false
+    try {
+        $null = Get-ReleaseContext @{ Slug = 'etherealkeshii/Aurora-Viewer' } $unknown 'v0.9.2-Keshii' '2026-12-03T00:00:00Z'
+    } catch {
+        if ($_.Exception.Message -notmatch 'Unclassified viewer change') { throw }
+        $rejected = $true
+    }
+    Assert-Notes $rejected 'An unexplained runtime change must block automatic release-note generation.'
     Write-Host 'Keshii release notes fixture passed.'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
