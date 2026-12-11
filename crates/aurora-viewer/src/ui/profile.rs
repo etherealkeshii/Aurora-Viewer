@@ -548,6 +548,7 @@ enum PictureSlot {
 }
 
 struct PhotoPreview {
+    raise: bool,
     slot: PictureSlot,
     asset: Uuid,
     view: ImageView,
@@ -557,6 +558,7 @@ impl Window {
     fn open_photo(&mut self, slot: PictureSlot, asset: Uuid) {
         if !asset.is_nil() {
             self.photo = Some(PhotoPreview {
+                raise: true,
                 slot,
                 asset,
                 view: ImageView::default(),
@@ -1109,6 +1111,9 @@ fn photo_window(
         PictureSlot::Pick(_) | PictureSlot::Classified(_) => aurora_i18n::tr!("ui-profile-aurora-snapshot"),
     };
     let id = format!("profile-photo-{}", window.id);
+    if std::mem::take(&mut photo.raise) {
+        widgets::expand_floater(ctx, &id);
+    }
     let size = Vec2::new(460.0, 520.0);
     let pos = ctx.content_rect().center() - size * 0.5;
     let mut open = true;
