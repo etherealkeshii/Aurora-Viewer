@@ -313,7 +313,8 @@ impl TextMenu {
         let demo = std::mem::take(&mut self.demo_open)
             .then(|| {
                 let field = Id::unique("nearby_chat_input");
-                ctx.read_response(field).map(|r| (field, r.rect.center()))
+                ctx.read_response(field)
+                    .map(|r| (field, crate::ui::bar_scale::layer_rect_on_screen(ctx, r.layer_id, r.rect).center()))
             })
             .flatten();
         let target = match (clicked, focused) {
@@ -477,7 +478,9 @@ fn field_layer_matches(ctx: &Context, field: Id, field_layer: egui::LayerId, top
 fn field_at(ctx: &Context, field: Id, pos: Pos2) -> Option<Field> {
     let state = TextEditState::load(ctx, field)?;
     let response = ctx.read_response(field)?;
-    if !response.interact_rect.contains(pos) || !field_layer_matches(ctx, field, response.layer_id, ctx.layer_id_at(pos)) {
+    // (a field of the bars is laid out at their scale)
+    let shown = crate::ui::bar_scale::layer_rect_on_screen(ctx, response.layer_id, response.interact_rect);
+    if !shown.contains(pos) || !field_layer_matches(ctx, field, response.layer_id, ctx.layer_id_at(pos)) {
         return None;
     }
     // the field's own right-click menu (`menu::context_menu`)

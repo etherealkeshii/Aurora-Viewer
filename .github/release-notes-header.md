@@ -1,4 +1,6 @@
 > This software is not provided or supported by Linden Lab, the makers of Second Life.
+>
+> Second Life and SL are trademarks of Linden Research, Inc. Aurora Viewer is not affiliated with or sponsored by Linden Research.
 
 Aurora Viewer-Keshii is an independently maintained distribution of Aurora Viewer, built from the Aurora open-source project with additional Keshii-specific features and release management.
 
