@@ -70,20 +70,34 @@ try {
         $result
     }
     function Invoke-KeshiiGh([string[]]$Arguments) {
-        if ($Arguments[0] -eq 'api') {
+        if ($Arguments[0] -eq 'api' -and $Arguments[1] -eq 'graphql') {
+            Assert-Notes ($Arguments -contains 'owner=Aurora-Viewer' -and $Arguments -contains 'name=Aurora-Viewer') 'Upstream metadata must come from the upstream repository.'
+            if ($Arguments[-1] -match 'commits\(first: 100\)') {
+                $repository = @{}
+                foreach ($entry in $own) {
+                    Assert-Notes ($Arguments[-1] -match "p$($entry.number): pullRequest") 'Every contribution must have its commits queried.'
+                    $repository["p$($entry.number)"] = @{
+                        number = $entry.number
+                        commits = @{
+                            nodes = @($entry.commits | ForEach-Object { @{ commit = $_ } })
+                            pageInfo = @{ hasNextPage = $false; endCursor = $null }
+                        }
+                    }
+                }
+                @{ data = @{ repository = $repository } } | ConvertTo-Json -Depth 10 -Compress
+                return
+            }
+            Assert-Notes ($Arguments[-1] -match 'p101: pullRequest\(number: 101\)') 'The included upstream PR must be queried.'
+            @{ data = @{ repository = @{ p101 = @{ number = 101; title = 'Official upstream improvement'; state = 'MERGED'; author = @{ login = 'fixture-contributor'; __typename = 'User' }; mergeCommit = @{ oid = $script:fixtureUpstreamCommit } } } } } | ConvertTo-Json -Depth 8 -Compress
+        } elseif ($Arguments[0] -eq 'api') {
             Assert-Notes ($Arguments -contains 'repos/etherealkeshii/Aurora-Viewer/releases?per_page=100') 'Published releases must come from the fork.'
             "v0.9.2-Keshii`t2026-12-03T00:00:00Z"
             "assets-1`t2026-12-02T00:00:00Z"
             "v0.9.1-Keshii`t2026-12-01T00:00:00Z"
         } elseif ($Arguments[0] -eq 'pr' -and $Arguments[1] -eq 'list') {
             Assert-Notes ($Arguments -contains 'Aurora-Viewer/Aurora-Viewer') 'Contributions must be queried upstream.'
+            Assert-Notes ($Arguments[-1] -notmatch '(?:^|,)commits(?:,|$)') 'The PR list must not request nested commits and authors.'
             ConvertTo-Json -InputObject $own -Depth 8 -Compress
-        } elseif ($Arguments[0] -eq 'pr' -and $Arguments[1] -eq 'view' -and $Arguments[-1] -eq 'commits') {
-            $entry = $own | Where-Object { $_.number -eq [int]$Arguments[2] } | Select-Object -First 1
-            if (-not $entry) { throw "Unexpected fixture PR: $($Arguments[2])" }
-            @{ commits = @($entry.commits) } | ConvertTo-Json -Depth 8 -Compress
-        } elseif ($Arguments[0] -eq 'pr' -and $Arguments[1] -eq 'view' -and $Arguments[2] -eq '101') {
-            @{ number = 101; title = 'Official upstream improvement'; state = 'MERGED'; author = @{ login = 'fixture-contributor'; is_bot = $false }; mergeCommit = @{ oid = $script:fixtureUpstreamCommit } } | ConvertTo-Json -Depth 8 -Compress
         } else { throw "Unexpected GitHub call: $Arguments" }
     }
 

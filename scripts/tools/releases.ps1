@@ -146,6 +146,11 @@ function Get-KeshiiPrLine($Pr) {
         6252 = 'Correct whitespace alignment in floating text'
         6258 = 'Restoration of retained photo mode camera framing'
         6260 = 'Environment dropdowns use the available horizontal space'
+        6275 = 'Moderator badges on your own group chat messages'
+        6859 = 'Audio streams continue playing when their sample rate changes'
+        7014 = 'Speakers worn by blocked residents are silenced'
+        7443 = 'Restored drag and drop of text and attachments within notecards'
+        7482 = 'Group leave confirmation displays the current fee to rejoin'
     }
     $number = [int]$Pr.number
     $text = if ($descriptions.ContainsKey($number)) { $descriptions[$number] } else { ConvertTo-KeshiiNoteText $Pr.title }
@@ -188,6 +193,8 @@ function Get-KeshiiIncludedPrs($OwnPrs, $ForkRows) {
         'e433ed0687dd6389d1d72504c989d0993014a1fe' = 6123
         'd95077cd081065df6e99850a8994c46bd39d933f' = 6119
         '0592afac5a57c7023ddc69e02ec1feb63c74c15e' = 5557
+        'e8edbb11f' = 7014; '48d6779b2' = 7014
+        '509bb541f' = 7443
     }
     $bySource = @{}
     $byPatch = @{}
@@ -247,8 +254,62 @@ function Get-KeshiiIncludedPrs($OwnPrs, $ForkRows) {
     return $result
 }
 
+# Fetch the exact PR numbers from the included upstream history, in bounded
+# GraphQL batches rather than one gh process per commit.
+function Get-KeshiiUpstreamPrs([int[]]$Numbers, [switch]$CommitOids) {
+    $numbers = @($Numbers | Sort-Object -Unique)
+    $result = @{}
+    $batchSize = 40
+    $label = if ($CommitOids) { 'Keshii contribution commits' } else { 'upstream PR metadata' }
+    $selection = if ($CommitOids) {
+        'number commits(first: 100) { nodes { commit { oid } } pageInfo { hasNextPage endCursor } }'
+    } else {
+        'number title state mergeCommit { oid } author { login __typename }'
+    }
+    for ($start = 0; $start -lt $numbers.Count; $start += $batchSize) {
+        $end = [Math]::Min($start + $batchSize, $numbers.Count)
+        Write-Host "  Reading $label ($($start + 1)-$end of $($numbers.Count))..."
+        $fields = @(for ($i = $start; $i -lt $end; $i++) {
+            $number = $numbers[$i]
+            "p${number}: pullRequest(number: $number) { $selection }"
+        })
+        $query = 'query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ' + ($fields -join ' ') + ' } }'
+        $raw = (Invoke-KeshiiGh @('api', 'graphql', '-f', 'owner=Aurora-Viewer', '-f', 'name=Aurora-Viewer', '-f', "query=$query")) -join "`n"
+        $response = $raw | ConvertFrom-Json
+        if ($response.errors -or -not $response.data.repository) { throw 'Could not retrieve upstream PR metadata.' }
+        for ($i = $start; $i -lt $end; $i++) {
+            $number = $numbers[$i]
+            $property = $response.data.repository.PSObject.Properties["p$number"]
+            $pr = if ($property) { $property.Value }
+            if (-not $pr -or $pr.number -ne $number) { throw "Missing metadata for upstream PR #$number." }
+            if ($CommitOids) {
+                $connection = $pr.commits
+                if (-not $connection -or -not $connection.pageInfo) { throw "Missing commit history for PR #$number." }
+                $commits = @($connection.nodes | ForEach-Object { $_.commit })
+                while ($connection.pageInfo.hasNextPage) {
+                    $cursor = $connection.pageInfo.endCursor
+                    if (-not $cursor) { throw "Missing commit cursor for PR #$number." }
+                    $nextQuery = 'query($owner: String!, $name: String!, $number: Int!, $cursor: String!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { commits(first: 100, after: $cursor) { nodes { commit { oid } } pageInfo { hasNextPage endCursor } } } } }'
+                    $nextRaw = (Invoke-KeshiiGh @('api', 'graphql', '-f', 'owner=Aurora-Viewer', '-f', 'name=Aurora-Viewer', '-F', "number=$number", '-f', "cursor=$cursor", '-f', "query=$nextQuery")) -join "`n"
+                    $next = $nextRaw | ConvertFrom-Json
+                    $connection = $next.data.repository.pullRequest.commits
+                    if ($next.errors -or -not $connection.pageInfo -or $connection.pageInfo.endCursor -eq $cursor) {
+                        throw "Could not retrieve the next commit page for PR #$number."
+                    }
+                    $commits += @($connection.nodes | ForEach-Object { $_.commit })
+                }
+                $result[$number] = $commits
+            } else {
+                $result[$number] = $pr
+            }
+        }
+    }
+    return $result
+}
+
 function Get-ReleaseContext($Repo, [string]$Commit, [string]$ExcludeTag, $Before) {
     if ($Repo.Slug -cne 'etherealkeshii/Aurora-Viewer') { throw 'Unsafe release-notes repository.' }
+    Write-Host '  Fetching release history and tags...'
     $null = Invoke-KeshiiGit @('fetch', 'fork', '--tags', '--quiet')
     $null = Invoke-KeshiiGit @('fetch', 'origin', '--tags', '--quiet')
     # The REST pagination includes every published release, not unpublished tags.
@@ -262,16 +323,17 @@ function Get-ReleaseContext($Repo, [string]$Commit, [string]$ExcludeTag, $Before
     $upstream = Invoke-KeshiiGit @('merge-base', $Commit, 'refs/remotes/origin/main')
     $oldUpstream = if ($last) { Invoke-KeshiiGit @('merge-base', $last.Commit, 'refs/remotes/origin/main') }
     if ($oldUpstream -and -not (Test-KeshiiAncestor $oldUpstream $upstream)) { throw 'The included upstream history is not a forward update.' }
+    Write-Host '  Reading Keshii contribution metadata...'
     $ownJson = (Invoke-KeshiiGh @('pr', 'list', '-R', 'Aurora-Viewer/Aurora-Viewer', '--author', 'etherealkeshii', '--state', 'all', '--limit', '1000', '--json', 'number,title,state,mergeCommit')) -join "`n"
     if (-not $ownJson.Trim().StartsWith('[')) { throw 'Malformed PR history.' }
     $ownItems = $ownJson | ConvertFrom-Json
     $ownPrs = @($ownItems | Where-Object { $_ })
     if ($ownPrs.Count -ge 1000) { throw 'PR history exceeded the query limit; release notes need a paginated query.' }
+    $commitMetadata = Get-KeshiiUpstreamPrs @($ownPrs | ForEach-Object number) -CommitOids
     foreach ($pr in $ownPrs) {
-        $commitJson = (Invoke-KeshiiGh @('pr', 'view', [string]$pr.number, '-R', 'Aurora-Viewer/Aurora-Viewer', '--json', 'commits')) -join "`n"
-        $commitData = $commitJson | ConvertFrom-Json
-        $pr | Add-Member -NotePropertyName commits -NotePropertyValue @($commitData.commits | Where-Object { $_ }) -Force
+        $pr | Add-Member -NotePropertyName commits -NotePropertyValue @($commitMetadata[[int]$pr.number]) -Force
     }
+    Write-Host '  Classifying contributions in the distribution...'
     $integrated = @($ownPrs | Where-Object { $_.state -eq 'MERGED' -and $_.mergeCommit.oid -and (Test-KeshiiAncestor $_.mergeCommit.oid $upstream) } | Sort-Object number)
     $integratedNumbers = @($integrated | ForEach-Object number)
     $forkRows = @(Get-KeshiiCommitRows "$upstream..$Commit")
@@ -307,16 +369,22 @@ function Get-ReleaseContext($Repo, [string]$Commit, [string]$ExcludeTag, $Before
     $prs = @()
     $seenPrs = @{}
     if ($oldUpstream -and $oldUpstream -ne $upstream) {
-        foreach ($row in @(Get-KeshiiCommitRows "$oldUpstream..$upstream")) {
+        $upstreamRows = @(Get-KeshiiCommitRows "$oldUpstream..$upstream" | Where-Object { Test-KeshiiUserFacing $_.Subject })
+        $numbers = @(foreach ($row in $upstreamRows) {
+            if ($row.Subject -match '\((?:Aurora-Viewer)?#(\d+)\)$' -and [int]$Matches[1] -notin $integratedNumbers) {
+                [int]$Matches[1]
+            }
+        })
+        $metadata = Get-KeshiiUpstreamPrs $numbers
+        foreach ($row in $upstreamRows) {
             if (-not (Test-KeshiiUserFacing $row.Subject)) { continue }
             $text = ConvertTo-KeshiiNoteText $row.Subject
             if ($row.Subject -match '\((?:Aurora-Viewer)?#(\d+)\)$') {
                 $number = [int]$Matches[1]
                 if ($number -in $integratedNumbers -or $seenPrs.ContainsKey($number)) { continue }
-                $json = (Invoke-KeshiiGh @('pr', 'view', [string]$number, '-R', 'Aurora-Viewer/Aurora-Viewer', '--json', 'number,title,author,mergeCommit,state')) -join "`n"
-                $pr = $json | ConvertFrom-Json
+                $pr = $metadata[$number]
                 if ($pr.state -eq 'MERGED' -and $pr.mergeCommit.oid -eq $row.Sha) {
-                    $credit = if ($pr.author.login -match '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$' -and -not $pr.author.is_bot) { " by @$($pr.author.login)" } else { '' }
+                    $credit = if ($pr.author.login -match '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$' -and $pr.author.__typename -ne 'Bot') { " by @$($pr.author.login)" } else { '' }
                     $latest += "- $text ([#$number](https://github.com/Aurora-Viewer/Aurora-Viewer/pull/$number))$credit."
                     $prs += $pr
                     $seenPrs[$number] = $true
