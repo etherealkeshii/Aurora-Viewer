@@ -6,8 +6,8 @@
 //! archive ships the entry and the icon, but nobody installed them, so the
 //! window showed the desktop's default icon. At each start the viewer writes
 //! them to the user's own folders (`$XDG_DATA_HOME`, `~/.local/share`):
-//! `applications/aurora-viewer.desktop`, with this viewer's path in `Exec`,
-//! and `icons/hicolor/scalable/apps/aurora-viewer.svg`, the colour logo.
+//! `applications/aurora-viewer-Keshii.desktop`, with this viewer's path in `Exec`,
+//! and `icons/hicolor/scalable/apps/aurora-viewer-Keshii.svg`, the colour logo.
 //!
 //! What the viewer did not write stays as it is: an entry the user installed
 //! by hand (docs/LINUX.md before this, or one with `Hidden=true` to keep the
@@ -21,8 +21,8 @@
 use std::path::{Path, PathBuf};
 
 /// The shipped entry, its `Exec` replaced with this viewer's path.
-const ENTRY: &str = include_str!("../../../packaging/linux/aurora-viewer.desktop");
-/// The colour logo (docs/BRANDING.md), shipped as `aurora-viewer.svg`.
+const ENTRY: &str = include_str!("../../../packaging/linux/aurora-viewer-Keshii.desktop");
+/// The colour logo (docs/BRANDING.md), shipped as `aurora-viewer-Keshii.svg`.
 const ICON: &[u8] = include_bytes!("../../../assets/branding/aurora-logo.svg");
 /// The key that marks an entry this viewer wrote and may rewrite.
 const MANAGED: &str = "X-Aurora-Managed=true";
@@ -45,9 +45,9 @@ enum Plan {
 
 /// What the start knows about the entries in place.
 struct Seen<'a> {
-    /// The user's `aurora-viewer.desktop`, when there is one.
+    /// The user's `aurora-viewer-Keshii.desktop`, when there is one.
     user: Option<&'a str>,
-    /// An `aurora-viewer.desktop` in a system folder (a package's).
+    /// An `aurora-viewer-Keshii.desktop` in a system folder (a package's).
     system: bool,
     /// Whether the program an existing managed entry starts still exists.
     recorded_exists: bool,
@@ -300,20 +300,27 @@ mod tests {
 
     #[test]
     fn the_entry_is_the_shipped_one_with_this_viewer_and_the_mark() {
-        let text = entry_for("/opt/Aurora Viewer/aurora-viewer");
-        assert!(text.contains("\nExec=\"/opt/Aurora Viewer/aurora-viewer\"\n"), "{text}");
-        assert!(text.contains("\nIcon=aurora-viewer\n"));
-        assert!(text.contains("\nStartupWMClass=aurora-viewer\n"));
+        let text = entry_for("/opt/Aurora Viewer-Keshii/aurora-viewer-Keshii");
+        assert!(
+            text.contains("\nExec=\"/opt/Aurora Viewer-Keshii/aurora-viewer-Keshii\"\n"),
+            "{text}"
+        );
+        assert!(text.contains("\nName=Aurora Viewer-Keshii\n"));
+        assert!(text.contains("\nIcon=aurora-viewer-Keshii\n"));
+        assert!(text.contains("\nStartupWMClass=aurora-viewer-Keshii\n"));
         assert!(managed(&text));
         assert_eq!(text.matches("Exec=").count(), 1);
-        assert_eq!(recorded_program(&text).as_deref(), Some("/opt/Aurora Viewer/aurora-viewer"));
+        assert_eq!(
+            recorded_program(&text).as_deref(),
+            Some("/opt/Aurora Viewer-Keshii/aurora-viewer-Keshii")
+        );
         // a plain path stays bare, as the menus' launchers read it best
-        assert!(entry_for("/opt/aurora/aurora-viewer").contains("\nExec=/opt/aurora/aurora-viewer\n"));
+        assert!(entry_for("/opt/aurora/aurora-viewer-Keshii").contains("\nExec=/opt/aurora/aurora-viewer-Keshii\n"));
     }
 
     #[test]
     fn a_missing_entry_is_written_unless_a_package_has_one() {
-        let wanted = entry_for("/opt/aurora/aurora-viewer");
+        let wanted = entry_for("/opt/aurora/aurora-viewer-Keshii");
         assert_eq!(plan(&seen(None), &wanted), Plan::Write);
         let packaged = Seen {
             system: true,
@@ -324,8 +331,8 @@ mod tests {
 
     #[test]
     fn an_entry_the_viewer_did_not_write_is_left_alone() {
-        let wanted = entry_for("/opt/aurora/aurora-viewer");
-        let by_hand = ENTRY.replace("Exec=aurora-viewer", "Exec=\"/home/me/Aurora/aurora-viewer\"");
+        let wanted = entry_for("/opt/aurora/aurora-viewer-Keshii");
+        let by_hand = ENTRY.replace("Exec=aurora-viewer-Keshii", "Exec=\"/home/me/Aurora/aurora-viewer-Keshii\"");
         assert_eq!(plan(&seen(Some(&by_hand)), &wanted), Plan::Leave);
         let gone = Seen {
             recorded_exists: false,
@@ -336,8 +343,8 @@ mod tests {
 
     #[test]
     fn a_managed_entry_follows_a_release_and_a_development_build_takes_only_a_dead_one() {
-        let installed = entry_for("/opt/aurora/aurora-viewer");
-        let wanted = entry_for("/home/me/git/target/debug/aurora-viewer");
+        let installed = entry_for("/opt/aurora/aurora-viewer-Keshii");
+        let wanted = entry_for("/home/me/git/target/debug/aurora-viewer-Keshii");
         assert_eq!(
             plan(&seen(Some(&installed)), &installed),
             Plan::Keep,
@@ -363,7 +370,7 @@ mod tests {
         let own = dir.join("Aurora.AppImage");
         std::fs::write(&own, b"").unwrap();
         let mount = PathBuf::from("/tmp/.mount_Aurora");
-        let mounted = mount.join("usr/bin/aurora-viewer");
+        let mounted = mount.join("usr/bin/aurora-viewer-Keshii");
         assert_eq!(viewer_path(Some(own.clone()), Some(mount.clone()), mounted.clone()), own);
         assert_eq!(viewer_path(None, Some(mount.clone()), mounted.clone()), mounted);
         assert_eq!(
@@ -371,7 +378,7 @@ mod tests {
             mounted
         );
         // a shell that kept another AppImage's variables: this viewer is not in its mount
-        let extracted = PathBuf::from("/opt/aurora/aurora-viewer");
+        let extracted = PathBuf::from("/opt/aurora/aurora-viewer-Keshii");
         assert_eq!(viewer_path(Some(own.clone()), Some(mount.clone()), extracted.clone()), extracted);
         assert_eq!(viewer_path(Some(own.clone()), None, mounted.clone()), mounted);
         // the AppImage moved or deleted since
@@ -382,14 +389,14 @@ mod tests {
 
     #[test]
     fn a_package_installed_later_takes_over_from_our_entry() {
-        let ours = entry_for("/opt/aurora/aurora-viewer");
+        let ours = entry_for("/opt/aurora/aurora-viewer-Keshii");
         let both = Seen {
             system: true,
             ..seen(Some(&ours))
         };
         assert_eq!(plan(&both, &ours), Plan::Remove);
         // a hand-made entry (Hidden=true to stay out of the menu) is kept
-        let hidden = "[Desktop Entry]\nType=Application\nName=Aurora Viewer\nHidden=true\n";
+        let hidden = "[Desktop Entry]\nType=Application\nName=Aurora Viewer-Keshii\nHidden=true\n";
         assert_eq!(
             plan(
                 &Seen {
@@ -410,15 +417,20 @@ mod tests {
     fn the_files_are_kept_right_from_start_to_start() {
         let data = std::env::temp_dir().join(format!("aurora-desktop-entry-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
-        let exe = data.join("Aurora Viewer/aurora-viewer");
+        let exe = data.join("Aurora Viewer-Keshii/aurora-viewer-Keshii");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         std::fs::write(&exe, b"").unwrap();
-        let entry = data.join("applications/aurora-viewer.desktop");
-        let icon = data.join("icons/hicolor/scalable/apps/aurora-viewer.svg");
+        let entry = data.join("applications/aurora-viewer-Keshii.desktop");
+        let icon = data.join("icons/hicolor/scalable/apps/aurora-viewer-Keshii.svg");
+        let upstream_entry = data.join("applications/aurora-viewer.desktop");
+        std::fs::create_dir_all(upstream_entry.parent().unwrap()).unwrap();
+        let upstream_text = "[Desktop Entry]\nName=Aurora Viewer\n";
+        std::fs::write(&upstream_entry, upstream_text).unwrap();
         // first start
         assert_eq!(apply(&data, &exe, false, true).unwrap().len(), 2);
         assert_eq!(std::fs::read_to_string(&entry).unwrap(), entry_for(&exe.to_string_lossy()));
         assert_eq!(std::fs::read(&icon).unwrap(), ICON);
+        assert_eq!(std::fs::read_to_string(&upstream_entry).unwrap(), upstream_text);
         // nothing to do
         assert!(apply(&data, &exe, false, true).unwrap().is_empty());
         // the icon deleted, then an older one: put back, the entry untouched
@@ -431,7 +443,7 @@ mod tests {
         apply(&data, &exe, true, true).unwrap();
         assert!(!entry.exists());
         // the user's own entry (hidden on purpose): left as it is
-        let own = "[Desktop Entry]\nType=Application\nName=Aurora Viewer\nHidden=true\n";
+        let own = "[Desktop Entry]\nType=Application\nName=Aurora Viewer-Keshii\nHidden=true\n";
         std::fs::write(&entry, own).unwrap();
         std::fs::remove_file(&icon).unwrap();
         assert!(apply(&data, &exe, false, true).unwrap().is_empty());
@@ -444,10 +456,10 @@ mod tests {
     fn an_unreadable_entry_is_not_replaced() {
         let data = std::env::temp_dir().join(format!("aurora-desktop-entry-unreadable-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
-        let exe = data.join("aurora-viewer");
+        let exe = data.join("aurora-viewer-Keshii");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         std::fs::write(&exe, b"").unwrap();
-        let entry = data.join("applications/aurora-viewer.desktop");
+        let entry = data.join("applications/aurora-viewer-Keshii.desktop");
         std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
         let unreadable = [0xff, 0xfe];
         std::fs::write(&entry, unreadable).unwrap();
@@ -455,7 +467,7 @@ mod tests {
         assert_eq!(std::fs::read(&entry).unwrap(), unreadable);
         // a link of the user's to a file that is not there now is theirs too
         std::fs::remove_file(&entry).unwrap();
-        std::os::unix::fs::symlink(data.join("away/aurora-viewer.desktop"), &entry).unwrap();
+        std::os::unix::fs::symlink(data.join("away/aurora-viewer-Keshii.desktop"), &entry).unwrap();
         assert!(apply(&data, &exe, false, true).unwrap().is_empty());
         assert!(entry.is_symlink());
         let _ = std::fs::remove_dir_all(&data);
@@ -466,7 +478,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("aurora-desktop-entry-changed-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let entry = dir.join("aurora-viewer.desktop");
+        let entry = dir.join("aurora-viewer-Keshii.desktop");
         assert!(unchanged(&entry, None));
         assert!(!unchanged(&entry, Some("ours")), "deleted since");
         std::fs::write(&entry, "ours").unwrap();
@@ -484,7 +496,7 @@ mod tests {
     fn an_icon_write_touches_the_theme_directory() {
         let data = std::env::temp_dir().join(format!("aurora-desktop-entry-theme-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
-        let exe = data.join("aurora-viewer");
+        let exe = data.join("aurora-viewer-Keshii");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         std::fs::write(&exe, b"").unwrap();
         let theme = data.join("icons/hicolor");
@@ -507,7 +519,7 @@ mod tests {
         // the folder's time ahead of the clock: a new icon is still told
         let ahead = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
         std::fs::File::open(&theme).unwrap().set_modified(ahead).unwrap();
-        std::fs::write(data.join("icons/hicolor/scalable/apps/aurora-viewer.svg"), b"<svg>old</svg>").unwrap();
+        std::fs::write(data.join("icons/hicolor/scalable/apps/aurora-viewer-Keshii.svg"), b"<svg>old</svg>").unwrap();
         assert_eq!(apply(&data, &exe, false, true).unwrap().len(), 1);
         assert!(theme.metadata().unwrap().modified().unwrap() < ahead - std::time::Duration::from_secs(1800));
         let _ = std::fs::remove_dir_all(&data);

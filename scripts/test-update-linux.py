@@ -22,7 +22,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 FIRST = "0.2.100"
-EXE = "aurora-viewer"  # the package's executable (aurora-updater's install::EXE)
+EXE = "aurora-viewer-Keshii"  # the package's executable (aurora-updater's install::EXE)
 QUIET = 3.0  # seconds without a process of this test before the feed stops
 
 
@@ -56,8 +56,8 @@ def package(repo, exe, out, version):
             shutil.copy2(licence, out / "assets/dictionaries" / f"{folder.name}-LICENSE.txt")
     for name in ("LICENSE", "NOTICE.md", "README.md"):
         shutil.copy2(repo / name, out)
-    shutil.copy2(repo / "packaging/linux/aurora-viewer.desktop", out)
-    shutil.copy2(repo / "assets/branding/aurora-logo.svg", out / "aurora-viewer.svg")
+    shutil.copy2(repo / "packaging/linux" / f"{EXE}.desktop", out)
+    shutil.copy2(repo / "assets/branding/aurora-logo.svg", out / f"{EXE}.svg")
     (out / "aurora-install.json").write_text(
         json.dumps({"schema": 1, "version": version}), encoding="utf-8"
     )
@@ -208,9 +208,9 @@ def main():
     previous = os.environ.pop("AURORA_UPDATE_TEST_VERSION", None)
     try:
         build(FIRST)
-        package(repo, repo / "target/debug/aurora-viewer", install, FIRST)
+        package(repo, repo / "target/debug" / EXE, install, FIRST)
         build(next_version)
-        package(repo, repo / "target/debug/aurora-viewer", feed / folder, next_version)
+        package(repo, repo / "target/debug" / EXE, feed / folder, next_version)
     finally:
         if previous is not None:
             os.environ["AURORA_UPDATE_TEST_VERSION"] = previous
